@@ -429,7 +429,7 @@ function scheduleSeats() {
 async function pick(seat, id, ctx = null) {   // ctx: a project dir = open it inside that project (project bar on top); null = the normal view
   if (!id && seats.find((s) => s.name === seat && s.remote && !s.control)) seat = seats.find((s) => !s.remote).name;   // a read-only remote group has no new-conversation draft (no composer)
   ideaDraft = null;   // any switch (another chat, another new draft): only the draft ideaStartChat set up right after this pick is linked to its idea
-  cur = { seat, id }; localStorage.setItem('seat', seat); if (id && fold[seat] === undefined) { fold[seat] = false; saveFold(); } closeProjects(); closeSettings(); closeGuide(); closeTodos(); closeIdeas(); draftDir = null; if (ctx !== false) setCtx(ctx, id);   // false (first paint): leave the address alone, openHash reads it next; an opened conversation unfolds its seat unless the user folded that seat himself (fold true)
+  cur = { seat, id }; localStorage.setItem('seat', seat); if (id && fold[seat] === undefined) { fold[seat] = false; saveFold(); } closeProjects(); closeSettings(); closeGuide(); closeTodos(); closeIdeas(); closeUsage(); draftDir = null; if (ctx !== false) setCtx(ctx, id);   // false (first paint): leave the address alone, openHash reads it next; an opened conversation unfolds its seat unless the user folded that seat himself (fold true)
   pending.length = 0; showThumbs();
   if (id) delete convo[id];                // events of a conversation that was not watched were not delivered: always load it fresh
   watch(true);                             // the stream carries full events only for the open conversation
@@ -857,10 +857,10 @@ async function loadProject() {
   if (dir === projDir) { projData = r; renderProject(); }
 }
 function openProject(dir) {
-  dropCtx(); closeSettings(); closeGuide(); closeTodos(); closeIdeas(); closeDesktop(); document.body.classList.add('projects'); document.body.classList.remove('drawer'); projDir = dir; projData = null; projFirst = true; projArchOpen = false; projMoreOpen = false; projOpenRuns = new Set(); renderProject(); showMultiSide(); loadProject();
+  dropCtx(); closeSettings(); closeGuide(); closeTodos(); closeIdeas(); closeDesktop(); closeUsage(); document.body.classList.add('projects'); document.body.classList.remove('drawer'); projDir = dir; projData = null; projFirst = true; projArchOpen = false; projMoreOpen = false; projOpenRuns = new Set(); renderProject(); showMultiSide(); loadProject();
 }
 function openProjects(id) {
-  dropCtx(); projDir = null; closeSettings(); closeGuide(); closeTodos(); closeIdeas(); closeDesktop(); document.body.classList.add('projects'); document.body.classList.remove('drawer'); showProjects(); showMultiSide();
+  dropCtx(); projDir = null; closeSettings(); closeGuide(); closeTodos(); closeIdeas(); closeDesktop(); closeUsage(); document.body.classList.add('projects'); document.body.classList.remove('drawer'); showProjects(); showMultiSide();
   focusId = id || null; if (multiLoaded) flashCard();   // a direct link before the first load: the card is flashed once the data is in (loadMulti)
 }
 function flashCard() {
@@ -1117,7 +1117,8 @@ function openHash() {
   if (location.hash === '#todos') return openTodos();
   if (/^#ideas(\/|$)/.test(location.hash)) return openIdeas(location.hash.slice(7) || null);   // #ideas/<id>: the Telegram digest's Open button
   if (location.hash === '#desktop') return openDesktop();   // public/desktop.js
-  closeGuide(); closeTodos(); closeIdeas(); closeDesktop();
+  if (location.hash === '#usage') return openUsage();
+  closeGuide(); closeTodos(); closeIdeas(); closeDesktop(); closeUsage();
   if (location.hash === '#settings') return openSettings();
   closeSettings();
   const x = ctxHash();
@@ -1836,7 +1837,7 @@ function showSettings() {
   if (tr.left < nr.left) nav.scrollLeft += tr.left - nr.left - 24; else if (tr.right > nr.right) nav.scrollLeft += tr.right - nr.right + 24;
 }
 async function openSettings(tab) {
-  closeGuide(); closeTodos(); closeIdeas(); closeDesktop(); document.body.classList.add('settings'); document.body.classList.remove('drawer', 'projects');
+  closeGuide(); closeTodos(); closeIdeas(); closeDesktop(); closeUsage(); document.body.classList.add('settings'); document.body.classList.remove('drawer', 'projects');
   if (tab) { setTab = tab; setNote = null; }
   if (!setData) await loadSettings(); showSettings();
 }
@@ -1861,7 +1862,7 @@ function showGuide() {
     + `<div class="gd"><p class="gd-full"><button type="button" class="primary" data-gtour="full">${t('tour.full')}</button></p>${GUIDE.map((k) => `<section class="gd-s"><h3>${t(`guide.${k}.h`)}</h3><p>${t(`guide.${k}.p`, names)}</p><button type="button" class="gd-show" data-gtour="${k}">${t('tour.show')}</button></section>`).join('')}<p class="gd-build">${t('guide.build', { id: `<code dir="ltr">${esc(BUILD)}</code>` })}</p></div>`;   // which code this page runs (the phone app too)
 }
 function openGuide() {
-  closeSettings(); closeProjects(); closeTodos(); closeIdeas(); closeDesktop(); document.body.classList.add('guide'); document.body.classList.remove('drawer');
+  closeSettings(); closeProjects(); closeTodos(); closeIdeas(); closeDesktop(); closeUsage(); document.body.classList.add('guide'); document.body.classList.remove('drawer');
   showGuide(); $('guide').scrollTop = 0;
 }
 function closeGuide() {
@@ -2056,7 +2057,7 @@ function showTodos() {
   if (oldxOpen) $('todos').querySelector('.td-oldx')?.setAttribute('open', '');
 }
 function openTodos() {
-  closeSettings(); closeProjects(); closeGuide(); closeIdeas(); closeDesktop(); document.body.classList.add('todos'); document.body.classList.remove('drawer');
+  closeSettings(); closeProjects(); closeGuide(); closeIdeas(); closeDesktop(); closeUsage(); document.body.classList.add('todos'); document.body.classList.remove('drawer');
   if (todos) showTodos(); loadTodos(); $('todos').scrollTop = 0;
 }
 function closeTodos() {
@@ -2190,7 +2191,7 @@ function showIdeas(force) {
   $('ideatext').value = draftText; box.scrollTop = y;
 }
 function openIdeas(id) {
-  closeSettings(); closeProjects(); closeGuide(); closeTodos(); closeDesktop(); document.body.classList.add('ideas'); document.body.classList.remove('drawer');
+  closeSettings(); closeProjects(); closeGuide(); closeTodos(); closeDesktop(); closeUsage(); document.body.classList.add('ideas'); document.body.classList.remove('drawer');
   if (id) { ideaOpen.add(id); }
   showIdeas(); loadIdeas().then(() => { if (id) document.getElementById('idea-' + id)?.scrollIntoView({ block: 'start' }); });
 }
@@ -2303,3 +2304,48 @@ $('ideas').onkeydown = (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey
 $('ideas').addEventListener('focusout', () => setTimeout(() => { if (ideasStale && onIdeas() && !ideaBusy()) showIdeas(); }, 400));
 for (const ev of ['pause', 'ended']) $('ideas').addEventListener(ev, () => { if (ideasStale && onIdeas() && !ideaBusy()) showIdeas(); }, true);   // media events do not bubble: capture
 loadIdeas();
+// ---- Usage (#usage, rail "Usage"; server: usagestats.mjs + GET /api/usagestats): tokens, cache-hit rate and API-equivalent cost per seat
+// over 24 h / 7 / 30 / 90 days, from the seats' transcripts. The rail rings show the quota left; this shows where it went. ----
+var usageRange = '7d', usageData = null, usageTimer = 0;   // var: openHash can run before this block
+function onUsage() { return document.body.classList.contains('usage'); }
+function openUsage() {
+  closeSettings(); closeProjects(); closeGuide(); closeTodos(); closeIdeas(); closeDesktop(); document.body.classList.add('usage'); document.body.classList.remove('drawer');
+  usageRange ||= '7d'; showUsage(); loadUsage(); $('usage').scrollTop = 0;
+}
+function closeUsage() {
+  if (!onUsage()) return; document.body.classList.remove('usage'); clearTimeout(usageTimer);
+  if (location.hash === '#usage') history.replaceState(null, '', location.pathname + location.search);
+}
+async function loadUsage() {
+  clearTimeout(usageTimer);
+  const r = usageRange; let d; try { d = await api('/api/usagestats?range=' + r); } catch { return; }
+  if (r !== usageRange || !onUsage()) return;
+  usageData = d; showUsage();
+  if (d.scanning || !d.scannedAt) usageTimer = setTimeout(() => { if (onUsage()) loadUsage(); }, 15000);   // the scan runs in the background: show it when it lands
+}
+function showUsage() {
+  const d = usageData?.range === usageRange ? usageData : null;
+  const big = (n) => num(n, { notation: 'compact', maximumFractionDigits: 1 });
+  const cost = (r) => (r.cost === null ? '?' : '~' + usd(r.cost) + (r.unpriced ? ' + ?' : ''));   // the conversation list's own cost format (usd, ~)
+  const name = (k, kind) => (kind === 'seat' ? (k === 'other' ? t('usage.page.outside') : esc(k)) : k.endsWith('>100k') ? `${esc(k.slice(0, -5))} <small>${t('usage.page.longPrompt')}</small>` : esc(k));   // model ids come from the transcripts: escaped ('<synthetic>')
+  const row = (r, k, kind, tag = 'td') => `<tr><th scope="row">${kind ? name(r[kind], kind) : k}</th><${tag}>${num(r.req)}</${tag}><${tag}>${big(r.in)}</${tag}><${tag}>${big(r.out)}</${tag}>`
+    + `<${tag} title="${esc(t('usage.page.cacheSplit', { a: num(r.cw5), b: num(r.cw1h) }))}">${big(r.cw5 + r.cw1h)}</${tag}><${tag}>${big(r.cr)}</${tag}><${tag}>${r.cacheHit === null ? '–' : pct(r.cacheHit)}</${tag}>`
+    + `<${tag}${r.unpriced ? ` title="${esc(t('usage.page.unpriced', { n: num(r.unpriced) }))}"` : ''}>${cost(r)}</${tag}></tr>`;
+  const head = (first) => `<thead><tr><th scope="col">${first}</th><th scope="col">${t('usage.page.requests')}</th><th scope="col">${t('usage.page.input')}</th><th scope="col">${t('usage.page.output')}</th>`
+    + `<th scope="col">${t('usage.page.cacheWrite')}</th><th scope="col">${t('usage.page.cacheRead')}</th><th scope="col">${t('usage.page.cacheHit')}</th><th scope="col" title="${t('conv.costTitle')}">${t('usage.page.cost')}</th></tr></thead>`;
+  const state = usageData?.scanning || (usageData && !usageData.scannedAt) ? `<span class="ip-spin" aria-hidden="true"></span>${t('usage.page.scanning')}` : usageData?.scannedAt ? t('usage.page.scanned', { when: ago(usageData.scannedAt) }) : '';
+  const modelsOpen = $('usage').querySelector('.us-models')?.open ? ' open' : '';   // a redraw (range switch, scan landing) keeps it as the user left it
+  $('usage').innerHTML = `<header class="phead shead"><button type="button" class="smenu" data-udrawer aria-label="${t('side.seats')}">☰</button><div><h2>${t('usage.page.title')}</h2><small>${t('usage.page.subtitle')}</small></div><button type="button" data-uclose>${t('common.close')}</button></header>`
+    + `<div class="stabs" role="tablist" aria-label="${t('usage.page.rangeLabel')}">${['24h', '7d', '30d', '90d'].map((k) => `<button type="button" role="tab" data-urange="${k}" aria-selected="${k === usageRange}">${t('usage.page.range.' + k)}</button>`).join('')}</div>`
+    + `<p class="us-state" role="status">${state}</p>`
+    + (!d ? '' : !d.total.req ? `<p class="us-empty">${t('usage.page.empty')}</p>`
+      : `<div class="us-wrap"><table class="us">${head(t('usage.page.seat'))}<tbody>${d.seats.map((r) => row(r, '', 'seat')).join('')}</tbody><tfoot>${row(d.total, t('usage.page.total'))}</tfoot></table></div>`
+      + `<details class="us-models"${modelsOpen}><summary>${t('usage.page.byModel')}</summary><div class="us-wrap"><table class="us">${head(t('usage.page.model'))}<tbody>${d.models.map((r) => row(r, '', 'model')).join('')}</tbody></table></div></details>`);
+}
+$('usagebtn').onclick = () => { if (onUsage()) return closeUsage(); if (location.hash === '#usage') openUsage(); else location.hash = 'usage'; };
+$('usage').onclick = (e) => {
+  if (e.target.closest('[data-uclose]')) return closeUsage();
+  if (e.target.closest('[data-udrawer]')) return document.body.classList.add('drawer');
+  const b = e.target.closest('[data-urange]'); if (b && b.dataset.urange !== usageRange) { usageRange = b.dataset.urange; showUsage(); loadUsage(); }
+};
+new MutationObserver(() => $('usagebtn').setAttribute('aria-pressed', String(onUsage()))).observe(document.body, { attributes: true, attributeFilter: ['class'] });

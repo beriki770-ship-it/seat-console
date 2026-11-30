@@ -14,6 +14,9 @@
 /console/uploads/
 /console/search/
 /console/journal/
+/console/usage-index.json
+/console/usage-seats.json
+/console/usage-scan.lock
 /console/test-data/
 /console/telegram-link-code.txt
 /console/*.log

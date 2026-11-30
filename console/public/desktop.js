@@ -7,7 +7,7 @@ var deskRfb = null, deskKeys = null, deskMods = { ctrl: false, alt: false }, des
 const DESK_PAD = '        ';   // the hidden textarea always holds something, so the phone's Backspace has a character to delete (and we see it)
 function onDesktop() { return document.body.classList.contains('desktop'); }
 function openDesktop() {
-  closeSettings(); closeProjects(); closeGuide(); closeTodos(); closeIdeas(); document.body.classList.add('desktop'); document.body.classList.remove('drawer');
+  closeSettings(); closeProjects(); closeGuide(); closeTodos(); closeIdeas(); closeUsage(); document.body.classList.add('desktop'); document.body.classList.remove('drawer');
   showDesktop(); deskConnect();
 }
 function closeDesktop() {

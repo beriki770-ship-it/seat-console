@@ -28,6 +28,7 @@
 | **Restart-proof** | Each conversation runs in a detached host; the server reattaches after a restart and offers to resume after a PC crash |
 | **Approvals** | `auto`, `ask` (Allow / Deny cards) and `bypass` modes per conversation |
 | **Usage meters** | 5-hour and weekly windows per seat, reset times, a 90 % warning, wait-for-reset instead of failover |
+| **Usage page** | Tokens, cache-hit rate and API-equivalent cost per seat and per model over 24 h, 7, 30 or 90 days, read from the Claude Code transcripts |
 | **Phone** | Installable PWA over Tailscale, Telegram bot with buttons, replies, photos and files |
 | **Projects** | One brief, many seats, dependencies, a final integration; long task conversations hand over to a fresh one to save quota; a page per project folder lists its conversations and git state; finished chats archive themselves |
 | **Routines** | Cron prompts that ask first and run on your tap |

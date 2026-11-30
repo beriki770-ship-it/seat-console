@@ -1101,3 +1101,26 @@ body.desktop #desktop:fullscreen .dk-keys button, body.desktop #desktop:fullscre
   #head .badge { white-space:nowrap; }
   #addmenu { inset-inline-start:0; bottom:calc(100% + 6px); }
 }
+
+/* ---- Usage (#usage, app.js showUsage): takes over main like My tasks. One table per range: a row per seat, the total at the foot,
+   the per-model split folded below. Numbers are tabular and right-aligned; on a phone the table scrolls inside itself with the seat column pinned ---- */
+#usage { display:none; }
+body.usage main > :not(#usage) { display:none !important; }
+body.usage #usage { display:block; flex:1; min-height:0; overflow:auto; padding:20px 24px 64px; }
+.us-state { display:flex; align-items:center; gap:8px; min-height:20px; margin:12px 0; font-size:13px; color:var(--mute); }
+.us-empty { color:var(--mute); }
+.us-wrap { max-width:100%; overflow-x:auto; border:1px solid var(--line); border-radius:12px; }
+table.us { width:100%; border-collapse:collapse; font-size:14px; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.us th, .us td { padding:8px 12px; border-top:1px solid var(--line); text-align:end; }
+.us thead th { border-top:0; font-size:12px; font-weight:600; color:var(--mute); background:var(--panel); }
+.us th[scope=row], .us thead th:first-child { text-align:start; position:sticky; inset-inline-start:0; background:var(--bg); font-weight:600; }
+.us thead th:first-child { background:var(--panel); }
+.us th[scope=row] small { font-weight:400; color:var(--mute); }
+.us tfoot th, .us tfoot td { font-weight:600; border-top:2px solid var(--line); background:var(--panel); }
+.us tbody tr:hover > * { background:var(--panel); }
+.us-models { margin-top:20px; }
+.us-models summary { cursor:pointer; margin-bottom:8px; font-weight:600; }
+@media (max-width: 700px) {
+  body.usage #usage { padding:12px 14px 48px; }
+  .us th, .us td { padding:8px 9px; font-size:13px; }
+}

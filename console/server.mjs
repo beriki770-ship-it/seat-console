@@ -43,6 +43,7 @@ import { createVoice, geminiTranscribe, VOICE_PY, VOICE_MODELS, VOICE_LANGS, SMA
 import { createRolling } from './roll.mjs';
 import { createDesktop, homePath, recentFiles, freeName } from './desktop.mjs';
 import { listSkills, readSnippets, validateSnippets } from './slash.mjs';
+import { aggregate as usageAggregate, loadIndex as usageLoad, RANGES as USAGE_RANGES } from './usagestats.mjs';
 import { createUpdateCheck } from './updatecheck.mjs';
 import { readSettings, writeJsonAtomic, validateSettings, onlyGuide, addSeat, removeSeat, checkDisciplines, saveRoutine, addRemote, telegramToken } from './settings.mjs';
 
@@ -1755,6 +1756,13 @@ async function handler(req, res) {
     }
     if (req.method === 'GET' && url.pathname === '/api/snippets') return json(res, 200, { snippets: readSnippets(SNIPPETS_FILE) });
     if (req.method === 'GET' && url.pathname === '/api/ideas') return json(res, 200, { ideas: ideas.list() });
+    if (req.method === 'GET' && url.pathname === '/api/usagestats') {   // the Usage page: ?range=24h|7d|30d|90d, from the index the scan child last saved (parsed again only when it changed)
+      const range = url.searchParams.get('range') || '7d'; if (!hasKey(USAGE_RANGES, range)) return json(res, 400, { error: 'range: 24h, 7d, 30d or 90d' });
+      let mt = 0; try { mt = fs.statSync(USAGE_INDEX).mtimeMs; } catch {}
+      if (mt !== usageCache.mtime) usageCache = { mtime: mt, idx: mt ? usageLoad(USAGE_INDEX) : null };
+      const idx = usageCache.idx;
+      return json(res, 200, { ...usageAggregate(range, idx || {}, Date.now(), DIGEST_TZ), scannedAt: idx?.scannedAt || 0, scanning: !!usageScan });
+    }
     if (req.method === 'GET' && url.pathname === '/api/models') {   // the model menu of an agent seat: what THAT CLI offers on its own login (null = the page's Claude list)
       const seat = url.searchParams.get('seat') || '';
       if (!hasKey(SEATS, seat) || !SEATS[seat].agent) return json(res, 200, { models: null });
@@ -2245,6 +2253,24 @@ async function pollUsage() {
 if (!ISOLATED) { setInterval(() => pollUsage().catch(() => {}), 180e3).unref(); pollUsage().catch(() => {}); }
 setTimeout(() => retentionRun().catch((e) => console.log('[retention] failed: ' + e.message)), 30000).unref();
 setInterval(guard('retention', () => { if (viennaHour(Date.now()) === 4 && state.lastRetentionFor !== viennaYmd(Date.now())) retentionRun().catch((e) => console.log('[retention] failed: ' + e.message)); }), 60000).unref();
+// Usage page: the transcript scan (usagestats.mjs) runs as a low-priority CHILD every 10 min (first ~1 min after start), never two at once:
+// its first pass reads every transcript, which must not block this event loop. It gets the sessionId -> seat map as a file.
+// The seats share one transcript folder: each ~/.claude-seats/<seat>/projects links to ~/.claude/projects (seat.sh / seat.ps1).
+// Not in a test instance (--data): like the quota poll, it would read the real transcripts.
+const USAGE_INDEX = path.join(DATA, 'usage-index.json'), USAGE_SEATS = path.join(DATA, 'usage-seats.json');
+let usageScan = null, usageCache = { mtime: 0, idx: null };   // usageScan = the start time of the running child
+function usageScanTick() {
+  if (usageScan) return;
+  const map = {}; for (const c of [...Object.values(state.conversations), ...Object.values(state.parkedConvs || {})]) for (const k of ['sessionId', 'spawnSessionId']) if (c[k]) map[c[k]] = c.seat;
+  writeJsonAtomic(USAGE_SEATS, map);
+  const args = [path.join(HERE, 'usagestats.mjs'), '--scan', '--data', DATA, '--seats', USAGE_SEATS, '--projects', path.join(HOME, '.claude', 'projects'), '--tz', DIGEST_TZ];
+  const nice = !WIN && fs.existsSync('/usr/bin/nice'), t0 = usageScan = Date.now();
+  execFile(nice ? '/usr/bin/nice' : process.execPath, nice ? ['-n', '19', process.execPath, ...args] : args, { timeout: 15 * 60e3, windowsHide: true, maxBuffer: 1 << 20 }, (e, out) => {
+    usageScan = null; const last = String(out || '').trim().split('\n').at(-1);
+    console.log(e ? `[usagestats] scan failed after ${Math.round((Date.now() - t0) / 1000)} s: ${e.killed ? 'timed out' : e.message.split('\n')[0]}` : last || '[usagestats] scan done');
+  });
+}
+if (!ISOLATED) { setTimeout(guard('usagestats', usageScanTick), 60e3).unref(); setInterval(guard('usagestats', usageScanTick), 10 * 60e3).unref(); }
 // Idle processes are stopped after IDLE_REAP_MS (see ensureProc); checked at least once a minute.
 // Auto-archive: a conversation untouched for autoArchiveDays (Settings) moves to the archive, unless it is marked ★ Keep (⋯ menu)
 // or still has something going on. Nothing is deleted; search finds archived ones, and sending to one brings it back.

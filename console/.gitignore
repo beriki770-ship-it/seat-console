@@ -13,6 +13,9 @@ launchd.err.log
 search/
 agent-state/
 journal/
+usage-index.json
+usage-seats.json
+usage-scan.lock
 data/client-log.jsonl
 todos.jsonl
 ideas.jsonl
