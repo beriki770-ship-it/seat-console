@@ -725,9 +725,10 @@ function settleDone(c) {
 // it is settled, then a fresh conversation continues from that file (or it is compacted). Max AH_MAX_RUNNING handoffs at a time.
 const ahCfg = () => { const s = SET(); return { on: s.autoHandoff === true, pct: s.autoHandoffPct ?? 30, minTokens: (s.autoHandoffMinK ?? 120) * 1000, action: s.autoHandoffAction || 'rollover' }; };
 // The projects folder is shared by unrelated conversations: one running there gets its own docs/handoffs/conv-<id>.md instead of the folder's HANDOFF.md.
-const AH_SHARED = [DEFAULT_CWD].map((d) => { try { return fs.realpathSync(d); } catch { return d; } });
-const ahReal = (d) => { try { return fs.realpathSync(d); } catch { return path.resolve(d); } };   // a trailing slash or a symlink must not slip past AH_SHARED
-const ahFile = (c) => handoffFileFor(ahReal(c.cwd || HOME), HOME, (f) => fs.existsSync(f), path.join, path.dirname, AH_SHARED)
+// Both the folder as configured and its real path: a cwd reached through a symlink (macOS /var -> /private/var) still matches, and the
+// HANDOFF path keeps the cwd as the conversation knows it. path.resolve drops a trailing slash.
+const AH_SHARED = [...new Set([DEFAULT_CWD, (() => { try { return fs.realpathSync(DEFAULT_CWD); } catch { return DEFAULT_CWD; } })()])];
+const ahFile = (c) => handoffFileFor(path.resolve(c.cwd || HOME), HOME, (f) => fs.existsSync(f), path.join, path.dirname, AH_SHARED)
   ?? path.join(c.cwd || HOME, 'docs', 'handoffs', `conv-${c.id.slice(0, 8)}.md`);
 const AH_FRESH_MS = 10 * 60000;   // see autoHandoffTick: a HANDOFF this much older than the latest ask still counts
 const ahRunning = () => Object.values(state.conversations).filter((x) => (x.autoHandoff?.stage === 'asked' && !x.archived) || R(x).ahRolling).length;
