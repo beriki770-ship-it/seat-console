@@ -11,6 +11,7 @@ const a = process.argv, i = Math.max(a.indexOf('--session-id'), a.indexOf('--res
 const session_id = i > 0 ? a[i + 1] : 'fake-session';
 const out = (o) => process.stdout.write(JSON.stringify({ ...o, session_id }) + '\n');
 let waiting = null;   // a "perm" turn waits here for the console's control_response
+let keepFile = false;   // "keepfile" in a message: answer the handoff prompt READY without touching the file (it was written before the ask)
 let ctxUsed = 0;   // "ctx=320000" in a message: every later reply reports that much context used of a 1M window (auto handoff tests)
 const finish = (reply) => {
   out({ type: 'assistant', message: { role: 'assistant', model: 'fake', content: [{ type: 'text', text: reply }], ...(ctxUsed ? { usage: { input_tokens: ctxUsed, output_tokens: 0 } } : {}) } });
@@ -23,9 +24,10 @@ readline.createInterface({ input: process.stdin }).on('line', (l) => {
   const text = typeof m.message?.content === 'string' ? m.message.content : (m.message?.content || []).map((b) => b.text || '').join(' ');
   const imgs = (Array.isArray(m.message?.content) ? m.message.content : []).filter((b) => b.type === 'image' && b.source?.data).length;   // attachment tests: image blocks arrive
   const cm = /ctx=(\d+)/.exec(text); if (cm) ctxUsed = +cm[1];
+  if (text.includes('keepfile')) keepFile = true;
   // The console's auto handoff prompt (rollover.mjs autoHandoffPrompt): append to the named HANDOFF.md and answer with the READY line.
   const hm = /^🧭 Console: context at [\s\S]*?Update (\S+) \(create it/.exec(text);
-  if (hm) { fs.mkdirSync(path.dirname(hm[1]), { recursive: true }); fs.appendFileSync(hm[1], `\n## ${new Date().toISOString().slice(0, 10)} (fake claude): handoff at ${ctxUsed} tokens\n- state: demo\n`); out({ type: 'system', subtype: 'init', model: 'fake', cwd: process.cwd() }); return setTimeout(() => finish(`Updated.\nHANDOFF-READY: ${hm[1]}`), 300); }
+  if (hm) { if (!keepFile) { fs.mkdirSync(path.dirname(hm[1]), { recursive: true }); fs.appendFileSync(hm[1], `\n## ${new Date().toISOString().slice(0, 10)} (fake claude): handoff at ${ctxUsed} tokens\n- state: demo\n`); } out({ type: 'system', subtype: 'init', model: 'fake', cwd: process.cwd() }); return setTimeout(() => finish(`Updated.\nHANDOFF-READY: ${hm[1]}`), 300); }
   const reply = `echo: ${text} (pid ${process.pid})${imgs ? ` [images: ${imgs}]` : ''}`;
   out({ type: 'system', subtype: 'init', model: 'fake', cwd: process.cwd() });
   if (/perm/.test(text)) {

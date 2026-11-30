@@ -66,6 +66,29 @@ try {
   assert.ok(!log().includes(`[autohandoff] conv=${succ.conv.id.slice(0, 8)}`), 'successor not armed (no loop)');
   assert.equal((log().match(/handoff asked/g) || []).length, 1, 'asked exactly once');
   console.log('ok  no loop (asked once, successor not armed), "don\'t auto-handoff" conversation untouched at 50%');
+
+  // re-ask case: the HANDOFF was written minutes BEFORE the ask and the conversation answers READY without touching it again.
+  // It must still count as this episode's handoff and continue, not retry and give up.
+  const CWD2 = path.join(WORK, 'proj2'), F2 = path.join(CWD2, 'docs', 'HANDOFF.md');
+  fs.mkdirSync(path.join(CWD2, '.git'), { recursive: true }); fs.mkdirSync(path.dirname(F2), { recursive: true });
+  fs.writeFileSync(F2, '# HANDOFF\n- written before the ask\n'); const pre = new Date(Date.now() - 3 * 60000); fs.utimesSync(F2, pre, pre);
+  const id2 = (await api('POST', '/api/send', { seat: SEAT, text: 'ctx=320000 keepfile', cwd: CWD2, title: 'Early handoff' })).json.conversationId;
+  const nid2 = await until(() => new RegExp(`\\[autohandoff\\] conv=${id2.slice(0, 8)} -> (\\w{8})`).exec(log())?.[1], 45000, 'successor for a HANDOFF written before the ask');
+  assert.equal(fs.readFileSync(F2, 'utf8'), '# HANDOFF\n- written before the ask\n', 'the fake did not touch the file');
+  assert.equal((log().match(new RegExp(`conv=${id2.slice(0, 8)} at \\d+%: handoff asked`, 'g')) || []).length, 1, 'asked once, no retry');
+  console.log(`ok  HANDOFF written 3 min before the ask still continues (-> ${nid2}), asked once`);
+
+  // the shared projects folder (projectsDir): its docs/HANDOFF.md belongs to another project; a conversation there gets its own docs/handoffs/conv-<id>.md.
+  // Only with the throwaway seats.json (projectsDir = this test's dir), never in a real projects folder.
+  if (OWN_SEATS) {
+    const ROOT = WORK; fs.mkdirSync(path.join(ROOT, 'docs'), { recursive: true }); fs.writeFileSync(path.join(ROOT, 'docs', 'HANDOFF.md'), '# someone else\n');
+    const id3 = (await api('POST', '/api/send', { seat: SEAT, text: 'ctx=320000 at the root', cwd: ROOT, title: 'Root chat' })).json.conversationId;
+    const own = path.join(fs.realpathSync(ROOT), 'docs', 'handoffs', `conv-${id3.slice(0, 8)}.md`);
+    await until(() => new RegExp(`\\[autohandoff\\] conv=${id3.slice(0, 8)} -> (\\w{8})`).exec(log())?.[1], 45000, 'successor for a conversation in the shared projects folder');
+    assert.ok(fs.readFileSync(own, 'utf8').includes('handoff at 320000 tokens'), 'wrote its own file');
+    assert.equal(fs.readFileSync(path.join(ROOT, 'docs', 'HANDOFF.md'), 'utf8'), '# someone else\n', 'the shared HANDOFF is untouched');
+    console.log(`ok  a conversation in the shared projects folder writes its own docs/handoffs/conv-${id3.slice(0, 8)}.md, the folder's HANDOFF untouched`);
+  }
 } catch (e) { failed = true; console.log('FAIL', e.message, '\n--- server.log tail ---\n' + log().split('\n').slice(-30).join('\n')); }
 finally { srv.kill('SIGTERM'); await sleep(1500); if (srv.exitCode === null) srv.kill('SIGKILL'); fs.rmSync(WORK, { recursive: true, force: true }); if (OWN_SEATS) fs.rmSync(ROOT_SEATS, { force: true }); }
 console.log(failed ? 'test-autohandoff-e2e FAIL' : 'test-autohandoff-e2e PASS'); process.exit(failed ? 1 : 0);

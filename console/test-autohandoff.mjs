@@ -61,6 +61,10 @@ const have = new Set(['/home/u/proj/docs/HANDOFF.md', '/home/u/proj2/.git']), ex
 assert.equal(handoffFileFor('/home/u/proj/console', '/home/u', ex, path.posix.join, path.posix.dirname), '/home/u/proj/docs/HANDOFF.md');
 assert.equal(handoffFileFor('/home/u/proj2/src/a', '/home/u', ex, path.posix.join, path.posix.dirname), '/home/u/proj2/docs/HANDOFF.md');
 assert.equal(handoffFileFor('/home/u/loose', '/home/u', ex, path.posix.join, path.posix.dirname), '/home/u/loose/docs/HANDOFF.md');
+const sh = ['/home/u/projects'], have2 = new Set(['/home/u/projects/docs/HANDOFF.md', '/home/u/projects/app/.git']), ex2 = (f) => have2.has(f);
+assert.equal(handoffFileFor('/home/u/projects', '/home/u', ex2, path.posix.join, path.posix.dirname, sh), null, 'a shared folder gets no shared HANDOFF');
+assert.equal(handoffFileFor('/home/u/projects/loose/x', '/home/u', ex2, path.posix.join, path.posix.dirname, sh), '/home/u/projects/loose/x/docs/HANDOFF.md', 'the walk stops below a shared folder');
+assert.equal(handoffFileFor('/home/u/projects/app/src', '/home/u', ex2, path.posix.join, path.posix.dirname, sh), '/home/u/projects/app/docs/HANDOFF.md');
 assert.match(autoHandoffPrompt(31.4, '/p/docs/HANDOFF.md'), /^🧭 Console: context at 31% —[\s\S]*HANDOFF-READY: </);
 assert.match(continuePrompt({ id: 'abcdef1234', title: 'Work', pct: 31 }, '/p/docs/HANDOFF.md'), /^Continue from \/p\/docs\/HANDOFF\.md: read it first/);
 console.log('ok  helpers: READY line, which HANDOFF.md, prompts');

@@ -56,9 +56,12 @@ Then reply with exactly one line: HANDOFF-READY: <absolute path of the file>`;
 export const continuePrompt = (prev, file) => `Continue from ${file}: read it first, then continue the open work. (The console opened this conversation because "${prev.title}" (${prev.id.slice(0, 8)}) reached ${Math.round(prev.pct)}% context and wrote that handoff.)`;
 export const compactInstructions = (file) => `Keep the HANDOFF path ${file} and the open items from it.`;
 // Which HANDOFF.md: the nearest folder from cwd upwards (never above home) that already has docs/HANDOFF.md, else the nearest git root, else cwd.
-export function handoffFileFor(cwd, home, exists, join = (...p) => p.join('/'), dirname) {
-  const up = (d) => { const p = dirname(d); return p === d ? null : p; }, stop = (d) => !d || d === home || d === dirname(home);
+// A SHARED folder (the projects folder, where many unrelated conversations run) is never a project: its docs/HANDOFF.md belongs to whoever wrote
+// it last, so a successor would continue from another project's state. The walk stops below it, and a conversation running IN it gets null =
+// the caller gives it its own file.
+export function handoffFileFor(cwd, home, exists, join = (...p) => p.join('/'), dirname, shared = []) {
+  const up = (d) => { const p = dirname(d); return p === d ? null : p; }, stop = (d) => !d || d === home || d === dirname(home) || shared.includes(d);
   for (let d = cwd; !stop(d); d = up(d)) if (exists(join(d, 'docs', 'HANDOFF.md'))) return join(d, 'docs', 'HANDOFF.md');
   for (let d = cwd; !stop(d); d = up(d)) if (exists(join(d, '.git'))) return join(d, 'docs', 'HANDOFF.md');
-  return join(cwd, 'docs', 'HANDOFF.md');
+  return shared.includes(cwd) ? null : join(cwd, 'docs', 'HANDOFF.md');
 }

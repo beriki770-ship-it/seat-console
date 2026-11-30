@@ -34,7 +34,7 @@ import { nextTitle, autoHandoffStep, handoffReadyPath, autoHandoffPrompt, contin
 import { isQuotaStop, resumeAt, RESUME_TEXT, MAX_TRIES as QUOTA_MAX_TRIES } from './quotawait.mjs';
 import { allowedDir, convProject, detectProject, gitInfo, handoffHead, newChatCwd } from './project.mjs';
 import { byProject, relatedFor } from './touched.mjs';
-import { createMulti, loadDisciplines } from './multi.mjs';
+import { createMulti, loadDisciplines, blockedUntil } from './multi.mjs';
 import { openIntents, settle as settleIntent, withUnknown, CLI_CMD as JOURNAL_CMD, CLI_PATH as JOURNAL_CLI } from './journal.mjs';
 import { readTodos, markTodo, addTodo, parseDue, checkTodos } from './todos.mjs';
 import { createIdeas, digestDue } from './ideas.mjs';
@@ -724,7 +724,11 @@ function settleDone(c) {
 // ---- Auto handoff (rollover.mjs autoHandoffStep, Settings autoHandoff*): a LOCAL conversation past autoHandoffPct writes its HANDOFF.md once
 // it is settled, then a fresh conversation continues from that file (or it is compacted). Max AH_MAX_RUNNING handoffs at a time.
 const ahCfg = () => { const s = SET(); return { on: s.autoHandoff === true, pct: s.autoHandoffPct ?? 30, minTokens: (s.autoHandoffMinK ?? 120) * 1000, action: s.autoHandoffAction || 'rollover' }; };
-const ahFile = (c) => handoffFileFor(c.cwd || HOME, HOME, (f) => fs.existsSync(f), path.join, path.dirname);
+// The projects folder is shared by unrelated conversations: one running there gets its own docs/handoffs/conv-<id>.md instead of the folder's HANDOFF.md.
+const AH_SHARED = [DEFAULT_CWD].map((d) => { try { return fs.realpathSync(d); } catch { return d; } });
+const ahReal = (d) => { try { return fs.realpathSync(d); } catch { return path.resolve(d); } };   // a trailing slash or a symlink must not slip past AH_SHARED
+const ahFile = (c) => handoffFileFor(ahReal(c.cwd || HOME), HOME, (f) => fs.existsSync(f), path.join, path.dirname, AH_SHARED)
+  ?? path.join(c.cwd || HOME, 'docs', 'handoffs', `conv-${c.id.slice(0, 8)}.md`);
 const AH_FRESH_MS = 10 * 60000;   // see autoHandoffTick: a HANDOFF this much older than the latest ask still counts
 const ahRunning = () => Object.values(state.conversations).filter((x) => (x.autoHandoff?.stage === 'asked' && !x.archived) || R(x).ahRolling).length;
 function ahView(c, extra = {}) { const v = ctxView(c); return { pct: v?.pct ?? null, used: v?.used ?? 0, agent: !!SEATS[c.seat]?.agent || !!c.multi, ...extra }; }   // project tasks (multi: own projectsFreshAtPct) keep their conversation
@@ -1914,6 +1918,12 @@ async function handler(req, res) {
         // "/compact …" and "/context" typed into the composer take the same idle-only path as the meter's buttons (their replies are not chat).
         const sl = convOf(b.conversationId) && /^\/(context|compact)(?:\s+([\s\S]*))?$/i.exec(b.text.trim());
         if (sl) { try { await runSlash(convOf(b.conversationId), sl[1].toLowerCase(), sl[2]); } catch (e) { return json(res, 409, { error: String(e.message || e) }); } return json(res, 200, { ok: true, conversationId: b.conversationId }); }
+        // A seat at its usage limit takes no NEW automatic conversation (cron jobs, scripts): queued, they would all start together at the reset.
+        // 429 + until; the script's next run tries again. Hand-typed sends and sends into an existing conversation are not affected.
+        if (b.auto && !b.conversationId && hasKey(SEATS, b.seat) && !SEATS[b.seat].agent) {
+          const until = blockedUntil(state.usage[b.seat]?.windows);
+          if (until) { console.log(`[quota] auto conversation on ${b.seat} refused: at its limit until ${new Date(until).toISOString()}`); return json(res, 429, { error: `${b.seat} is at its usage limit`, seat: b.seat, until }); }
+        }
         const c = await send(b); return json(res, 200, { ok: true, conversationId: c.id, sessionId: c.sessionId });
       }
       if (url.pathname === '/api/snippets') {   // Settings > Snippets saves the whole list (add, edit, delete, reorder)
