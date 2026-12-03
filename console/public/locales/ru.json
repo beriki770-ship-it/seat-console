@@ -255,6 +255,7 @@
   "projects.nothingRunning": "Ничего не идёт. Выберите папку или напишите ТЗ.",
   "projects.waitsFor": "ждёт сброса лимита {seat} {when}",
   "projects.retry": "Повторить",
+  "projects.reviewChat": "Чат ревью",
   "projects.continue": "Продолжить",
   "projects.after": "после {tasks}",
   "projects.approve": "Подтвердить план и раздать",
@@ -332,6 +333,9 @@
   "mstatus.needs-answer": "нужен ваш ответ",
   "mstatus.stuck": "остановлен без файла .multi/out",
   "mstatus.error": "ошибка",
+  "mstatus.verifying": "проверяется",
+  "mstatus.review": "на ревью",
+  "mstatus.needs-you": "нужны вы",
 
   "set.title": "Настройки",
   "set.subtitle": "Что настроено на этом компьютере и что включено.",

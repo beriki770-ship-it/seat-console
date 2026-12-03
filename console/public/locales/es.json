@@ -251,6 +251,7 @@
   "projects.nothingRunning": "Nada en curso. Elige una carpeta o escribe un encargo.",
   "projects.waitsFor": "espera la renovación del límite de {seat} {when}",
   "projects.retry": "Reintentar",
+  "projects.reviewChat": "Chat de revisión",
   "projects.continue": "Continuar",
   "projects.after": "después de {tasks}",
   "projects.approve": "Aprobar plan y repartir",
@@ -326,6 +327,9 @@
   "mstatus.needs-answer": "espera tu respuesta",
   "mstatus.stuck": "se detuvo sin archivo .multi/out",
   "mstatus.error": "error",
+  "mstatus.verifying": "verificando",
+  "mstatus.review": "en revisión",
+  "mstatus.needs-you": "te necesita",
 
   "set.title": "Ajustes",
   "set.subtitle": "Qué está configurado en este equipo y qué está activado.",

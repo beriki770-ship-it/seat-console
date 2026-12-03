@@ -251,6 +251,7 @@
   "projects.nothingRunning": "Nada em andamento. Escolha uma pasta ou escreva um briefing.",
   "projects.waitsFor": "aguarda a renovação do limite de {seat} {when}",
   "projects.retry": "Tentar de novo",
+  "projects.reviewChat": "Chat da revisão",
   "projects.continue": "Continuar",
   "projects.after": "depois de {tasks}",
   "projects.approve": "Aprovar plano e distribuir",
@@ -326,6 +327,9 @@
   "mstatus.needs-answer": "precisa da sua resposta",
   "mstatus.stuck": "parou sem arquivo .multi/out",
   "mstatus.error": "erro",
+  "mstatus.verifying": "verificando",
+  "mstatus.review": "em revisão",
+  "mstatus.needs-you": "precisa de você",
 
   "set.title": "Configurações",
   "set.subtitle": "O que está configurado neste computador e o que está ativado.",

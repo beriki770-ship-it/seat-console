@@ -263,6 +263,7 @@
   "projects.nothingRunning": "لا شيء قيد التشغيل. اختر مجلدًا أو اكتب موجزًا.",
   "projects.waitsFor": "ينتظر تجديد حد {seat} {when}",
   "projects.retry": "إعادة المحاولة",
+  "projects.reviewChat": "محادثة المراجعة",
   "projects.continue": "متابعة",
   "projects.after": "بعد {tasks}",
   "projects.approve": "الموافقة على الخطة وتوزيعها",
@@ -344,6 +345,9 @@
   "mstatus.needs-answer": "بحاجة إلى إجابتك",
   "mstatus.stuck": "توقف دون ملف .multi/out",
   "mstatus.error": "خطأ",
+  "mstatus.verifying": "قيد التحقق",
+  "mstatus.review": "قيد المراجعة",
+  "mstatus.needs-you": "يحتاج إليك",
 
   "set.title": "الإعدادات",
   "set.subtitle": "ما هو مُعدّ على هذا الكمبيوتر وما هو مفعّل.",

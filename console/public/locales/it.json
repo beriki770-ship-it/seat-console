@@ -251,6 +251,7 @@
   "projects.nothingRunning": "Niente in corso. Scegli una cartella o scrivi un brief.",
   "projects.waitsFor": "attende il reset del limite di {seat} {when}",
   "projects.retry": "Riprova",
+  "projects.reviewChat": "Chat di revisione",
   "projects.continue": "Continua",
   "projects.after": "dopo {tasks}",
   "projects.approve": "Approva il piano e avvia",
@@ -326,6 +327,9 @@
   "mstatus.needs-answer": "attende la tua risposta",
   "mstatus.stuck": "fermo senza file .multi/out",
   "mstatus.error": "errore",
+  "mstatus.verifying": "in verifica",
+  "mstatus.review": "in revisione",
+  "mstatus.needs-you": "serve il tuo intervento",
 
   "set.title": "Impostazioni",
   "set.subtitle": "Cosa è configurato su questo computer e cosa è attivo.",

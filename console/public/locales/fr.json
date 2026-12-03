@@ -251,6 +251,7 @@
   "projects.nothingRunning": "Rien en cours. Choisissez un dossier ou écrivez un brief.",
   "projects.waitsFor": "attend la réinitialisation de la limite de {seat} {when}",
   "projects.retry": "Réessayer",
+  "projects.reviewChat": "Chat de relecture",
   "projects.continue": "Continuer",
   "projects.after": "après {tasks}",
   "projects.approve": "Approuver le plan et lancer",
@@ -326,6 +327,9 @@
   "mstatus.needs-answer": "attend votre réponse",
   "mstatus.stuck": "arrêté sans fichier .multi/out",
   "mstatus.error": "erreur",
+  "mstatus.verifying": "vérification",
+  "mstatus.review": "en relecture",
+  "mstatus.needs-you": "besoin de vous",
 
   "set.title": "Réglages",
   "set.subtitle": "Ce qui est configuré sur cet ordinateur et ce qui est activé.",

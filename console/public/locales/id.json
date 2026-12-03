@@ -243,6 +243,7 @@
   "projects.nothingRunning": "Tidak ada yang berjalan. Pilih folder atau tulis brief.",
   "projects.waitsFor": "menunggu reset batas {seat} {when}",
   "projects.retry": "Coba lagi",
+  "projects.reviewChat": "Chat peninjau",
   "projects.continue": "Lanjutkan",
   "projects.after": "setelah {tasks}",
   "projects.approve": "Setujui rencana dan bagikan",
@@ -314,6 +315,9 @@
   "mstatus.needs-answer": "perlu jawaban Anda",
   "mstatus.stuck": "berhenti tanpa file .multi/out",
   "mstatus.error": "galat",
+  "mstatus.verifying": "diverifikasi",
+  "mstatus.review": "ditinjau",
+  "mstatus.needs-you": "butuh Anda",
 
   "set.title": "Pengaturan",
   "set.subtitle": "Apa yang terpasang di komputer ini dan apa yang aktif.",

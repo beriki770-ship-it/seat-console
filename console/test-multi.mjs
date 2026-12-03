@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createMulti, validatePlan, planPrompt, seatFor, blockedUntil, loadDisciplines, MARGIN_MS } from './multi.mjs';
+import { spawn } from 'node:child_process';
+import { createMulti, validatePlan, planPrompt, seatFor, blockedUntil, loadDisciplines, MARGIN_MS, reviewFile } from './multi.mjs';
 import { shq } from './journal.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -60,6 +61,12 @@ const m = createMulti({ state, save: () => saves++, broadcast: () => {}, deps: {
 } });
 const flush = () => m.tick();
 const settle = (id, o) => m.settled(convs[id], o);
+// verify loop: a task with its out file sits in 'review' until its reviewer's verdict file says PASS
+const passReview = async (pp, t) => {
+  await flush(); assert.equal(t.status, 'review'); assert.equal(convs[t.reviewConv].seat, map.review ?? owner, 'reviewer on the review seat (no review discipline: the owner)');
+  fs.writeFileSync(reviewFile(pp.dir, t.id, t.reviewKey), JSON.stringify({ verdict: 'PASS', reasons: [], evidence: ['test'] }));
+  settle(t.reviewConv, {}); assert.equal(t.status, 'done'); await flush();
+};
 
 const p = m.create({ name: 'Demo Shop', brief: 'A shop with a promo clip' });
 assert.equal(p.dir, path.join(root, 'demo-shop')); assert.ok(fs.existsSync(p.dir));
@@ -82,13 +89,14 @@ assert.throws(() => m.retry(p.id, 'site'), /not running/);
 usage.studio = { windows: { five_hour: { utilization: 1, resetsAt: sec(T0 + 2 * 3600e3) } } };
 m.approve(p.id); await flush();
 assert.equal(p.tasks.length, 4, 'approve took the plan as it is now'); const late = p.tasks.find((t) => t.id === 'late'); assert.equal(convs[late.conv].seat, 'info');
-fs.writeFileSync(path.join(p.dir, '.multi', 'out', 'late.md'), 'done'); settle(late.conv, {});
+fs.writeFileSync(path.join(p.dir, '.multi', 'out', 'late.md'), 'done'); settle(late.conv, {}); assert.ok(['verifying', 'review'].includes(late.status), 'an out file alone is not done');
+await passReview(p, late);
 const site = p.tasks.find((t) => t.id === 'site'), api = p.tasks.find((t) => t.id === 'api'), promo = p.tasks.find((t) => t.id === 'promo');
 assert.equal(api.status, 'running'); assert.equal(convs[api.conv].seat, 'dev');
 assert.equal(site.status, 'pending'); assert.equal(site.waitUntil, T0 + 2 * 3600e3 + MARGIN_MS);
-assert.equal(promo.status, 'pending'); assert.equal(sends.length, 4, 'only the api + late tasks started');
+assert.equal(promo.status, 'pending'); assert.equal(sends.length, 5, 'only the api + late tasks started (+ late\'s reviewer)');
 for (let i = 0; i < 5; i++) { now += 60e3; await flush(); }   // ticks while the limit holds
-assert.equal(sends.length, 4, 'no failover: the blocked task was not sent to any seat');
+assert.equal(sends.length, 5, 'no failover: the blocked task was not sent to any seat');
 assert.ok(!sends.some((s) => /Landing page/.test(s.title || '')), 'site task never dispatched while studio is blocked');
 // every task conversation ever started sits on the seat of its discipline
 const seatOk = () => { for (const t of p.tasks) if (t.conv) assert.equal(convs[t.conv].seat, map[t.discipline]); };
@@ -104,7 +112,9 @@ settle(site.conv, {}); assert.equal(site.status, 'stuck');
 m.retry(p.id, 'site'); await flush();
 assert.equal(sends.at(-1).conversationId, site.conv); assert.equal(sends.at(-1).seat, 'studio'); assert.equal(site.status, 'running');
 fs.writeFileSync(path.join(p.dir, '.multi', 'out', 'site.md'), 'done');
-settle(site.conv, {}); assert.equal(site.status, 'done'); await flush();
+settle(site.conv, {}); assert.ok(['verifying', 'review'].includes(site.status)); await flush();
+assert.equal(promo.status, 'pending', 'the dependent waits for the PASS, not for the out file');
+await passReview(p, site);
 assert.equal(promo.status, 'running'); assert.equal(convs[promo.conv].seat, 'render'); assert.match(sends.at(-1).text, /\.multi[\\/]out[\\/]site\.md/);
 
 // a running task whose process died (no settle): Continue only when its conversation is idle, on the same conversation
@@ -114,9 +124,10 @@ idle.add(api.conv); m.retry(p.id, 'api'); await flush(); assert.equal(sends.at(-
 settle(api.conv, { error: 'boom' }); assert.equal(api.status, 'error');
 m.retry(p.id, 'api'); await flush(); assert.equal(api.status, 'running'); assert.equal(convs[api.conv].seat, 'dev');
 settle(api.conv, { needsAnswer: true }); assert.equal(api.status, 'needs-answer');
-fs.writeFileSync(path.join(p.dir, '.multi', 'out', 'api.md'), 'done'); settle(api.conv, {}); assert.equal(api.status, 'done');
+fs.writeFileSync(path.join(p.dir, '.multi', 'out', 'api.md'), 'done'); settle(api.conv, {}); assert.ok(['verifying', 'review'].includes(api.status), 'an out file starts verification, it is not done');
+await passReview(p, api);
 fs.writeFileSync(path.join(p.dir, '.multi', 'out', 'promo.md'), 'done'); settle(promo.conv, {});
-await flush();
+await passReview(p, promo);
 seatOk();
 
 // all done -> integration on the owner seat; owner at its limit -> the integration waits too
@@ -181,5 +192,161 @@ assert.ok(!m.view()[0].brief && !m.view()[0].tasks.some((t) => t.brief), 'view s
   m2.cancel(q2.id);
 }
 
+// ---- verify loop: check (real shell commands) -> independent reviewer in a NEW conversation -> done only on PASS; FAIL -> fix rounds -> needs-you ----
+{
+  const until = async (cond, what, ms = 15000) => { const t0 = Date.now(); while (!cond()) { if (Date.now() - t0 > ms) throw new Error('timed out waiting for ' + what); await new Promise((r) => setTimeout(r, 20)); } };
+  const js = (code) => `"${process.execPath}" -e "${code}"`;   // portable check commands (no sh-only builtins)
+  const todos = [], convs3 = {};
+  const mk = (st, mp, prefix) => { const io = { sends: [], k: 0, logs: [] }; io.m = createMulti({ state: st, save: () => {}, broadcast: () => {}, deps: {
+    map: mp, owner, seats: SEATS, root, now: () => T0, windows: () => undefined, notify: () => {}, log: (l) => io.logs.push(l), todo: (w) => todos.push(w),
+    checkEnv: () => ({ ...process.env, MULTI_CHECK_ENV: 'clean' }),   // the check gets the env the console hands it (server: cleanEnv)
+    send: async (b) => { const c = b.conversationId ? convs3[b.conversationId] : (convs3[prefix + ++io.k] = { id: prefix + io.k, seat: b.seat }); io.sends.push({ ...b, seat: c.seat }); return c; } } }); return io; };
+  const vmap = { copy: 'info', backend: 'dev', review: 'ops' };   // the reviewer seat differs from the owner (dev) and every task seat
+  const st3 = {}, A = mk(st3, vmap, 'v');
+  const q3 = A.m.create({ name: 'Verify', brief: 'b' }); await A.m.tick();
+  assert.match(A.sends[0].text, /"check"/, 'the planner is told about check');
+  const out = (pp, id) => fs.writeFileSync(path.join(pp.dir, '.multi', 'out', id + '.md'), 'done');
+  const verdict = (pp, t, v) => fs.writeFileSync(reviewFile(pp.dir, t.id, t.reviewKey), JSON.stringify(v));   // into the CURRENT reviewer's own file
+  fs.writeFileSync(path.join(q3.dir, '.multi', 'plan.json'), JSON.stringify({ tasks: [
+    { id: 'text', discipline: 'copy', brief: 'write text.txt', check: js(`process.exit(require('fs').existsSync('text.txt')&&process.env.MULTI_CHECK_ENV==='clean'?0:1)`) },   // also proves deps.checkEnv reaches the check
+    { id: 'api', discipline: 'backend', brief: 'serve /health', deps: ['text'] },
+    { id: 'flaky', discipline: 'backend', brief: 'flaky', check: js(`console.log('nope-output'); process.exit(3)`) },
+  ] }));
+  A.m.settled(convs3[q3.planConv], {}); A.m.approve(q3.id); await A.m.tick();
+  const [text, api3, flaky] = q3.tasks;
+  assert.ok(text.check && !api3.check, 'plan.json check kept'); assert.equal(text.status, 'running'); assert.equal(api3.status, 'pending');
+  assert.match(A.sends.find((s) => s.text.includes('YOUR TASK: text')).text, /runs the check/, 'the task is told a check + review decides');
+
+  // check passes -> reviewer on disciplines.review (ops), NEW conversation, prompt carries the cold-eye principles -> PASS -> done; the dependent waits for the PASS
+  fs.writeFileSync(path.join(q3.dir, 'text.txt'), 'hi'); out(q3, 'text'); A.m.settled(convs3[text.conv], {});
+  assert.equal(text.status, 'verifying', 'an out file alone is not done');
+  await until(() => text.reviewConv, 'text reviewer');
+  const r1 = A.sends.at(-1);
+  assert.equal(text.status, 'review'); assert.equal(convs3[text.reviewConv].seat, 'ops', 'reviewer seat = disciplines.review'); assert.notEqual(text.reviewConv, text.conv);
+  assert.ok(!r1.conversationId, 'reviewer = a new conversation'); assert.match(r1.text, /^If a skill named cold-eye is installed, invoke it first\./); assert.match(r1.text, /no benefit of the doubt/);
+  assert.match(r1.text, /write text\.txt/); assert.match(r1.text, /strongest case for FAIL/); assert.match(r1.text, /Do not trust/);
+  await A.m.tick(); assert.equal(api3.status, 'pending', 'dependent waits while its input is in review');
+  assert.match(r1.text, new RegExp(`text\\.${text.reviewKey}\\.json`), 'the reviewer is told its own verdict file');
+  verdict(q3, text, { verdict: 'pass', reasons: [], evidence: ['text.txt exists'] }); A.m.settled(convs3[text.reviewConv], {});
+  assert.equal(text.status, 'done', 'verdict compare is case-insensitive'); await A.m.tick(); assert.equal(api3.status, 'running', 'PASS releases the dependent');
+
+  // check fails -> its output goes into the task's OWN conversation, out file moved aside; 2 fix rounds, the 3rd FAIL -> needs-you + one board task
+  const fconv = flaky.conv;
+  for (const round of [1, 2]) {
+    out(q3, 'flaky'); A.m.settled(convs3[fconv], {});
+    await until(() => flaky.attempts === round && flaky.status === 'running', 'fix round ' + round);
+    const f = A.sends.at(-1);
+    assert.equal(f.conversationId, fconv, 'fix goes into the task\'s own conversation'); assert.equal(f.seat, 'dev');
+    assert.match(f.text, /exit 3/); assert.match(f.text, /nope-output/); assert.match(f.text, new RegExp(`fix round ${round} of 2`));
+    assert.ok(!fs.existsSync(path.join(q3.dir, '.multi', 'out', 'flaky.md')) && fs.existsSync(path.join(q3.dir, '.multi', 'out', `flaky.fail-${round}.md`)));
+    assert.ok(A.logs.some((l) => l.includes(`flaky verification FAIL (starting fix round ${round}/2)`)), 'the log names the round that starts');
+  }
+  assert.ok(!A.sends.some((s) => /review flaky/.test(s.title || '')), 'a failed check skips the reviewer');
+  const nB = A.sends.length; out(q3, 'flaky'); A.m.settled(convs3[fconv], {});
+  await until(() => flaky.status === 'needs-you', 'needs-you');
+  assert.equal(todos.length, 1); assert.match(todos[0], /Project Verify/); assert.match(todos[0], /flaky/);
+  assert.ok(A.logs.some((l) => l.includes('flaky verification FAIL (no fix rounds left -> needs-you)')));
+  await A.m.tick(); assert.equal(A.sends.length, nB, 'needs-you stops: nothing sent'); assert.equal(q3.status, 'running', 'no integration without every PASS');
+
+  // reviewer: no verdict file = FAIL; an old reviewer's late settle does not count; every review is a NEW conversation
+  out(q3, 'api'); A.m.settled(convs3[api3.conv], {}); await until(() => api3.reviewConv, 'api reviewer 1');
+  const rv1 = api3.reviewConv; A.m.settled(convs3[rv1], {});
+  await until(() => api3.attempts === 1 && api3.status === 'running', 'api fix 1');
+  assert.match(A.sends.at(-1).text, /reviewer gave no verdict/); assert.equal(A.sends.at(-1).conversationId, api3.conv);
+  out(q3, 'api'); A.m.settled(convs3[api3.conv], {}); await until(() => api3.reviewConv, 'api reviewer 2');
+  assert.notEqual(api3.reviewConv, rv1, 'a new reviewer conversation every time'); assert.ok(!A.sends.at(-1).conversationId);
+  verdict(q3, api3, { verdict: 'FAIL', reasons: ['the /health route is missing'], evidence: [] });
+  A.m.settled(convs3[rv1], {}); assert.equal(api3.status, 'review', 'an old reviewer settling again does not count');
+  A.m.settled(convs3[api3.reviewConv], {}); await until(() => api3.attempts === 2 && api3.status === 'running', 'api fix 2');
+  assert.match(A.sends.at(-1).text, /the \/health route is missing/);
+  // the user's Retry on needs-you: fresh fix rounds, verification again (the out file is still there)
+  A.m.retry(q3.id, 'flaky'); assert.equal(flaky.attempts, 0); assert.equal(flaky.status, 'verifying');
+  A.m.cancel(q3.id);
+
+  // restart mid-verify: a new console instance on the saved state re-runs the running check, then reviews; a running reviewer is reattached, not redone
+  const q4 = A.m.create({ name: 'Restart', brief: 'b' }); await A.m.tick();
+  fs.writeFileSync(path.join(q4.dir, '.multi', 'plan.json'), JSON.stringify({ tasks: [{ id: 'slow', discipline: 'copy', brief: 'slow', check: js(`setTimeout(()=>process.exit(require('fs').existsSync('slow.txt')?0:1),300)`) }] }));
+  A.m.settled(convs3[q4.planConv], {}); A.m.approve(q4.id); await A.m.tick();
+  fs.writeFileSync(path.join(q4.dir, 'slow.txt'), 'x'); out(q4, 'slow'); A.m.settled(convs3[q4.tasks[0].conv], {}); await A.m.tick();
+  assert.equal(q4.tasks[0].status, 'verifying');
+  const st4 = JSON.parse(JSON.stringify({ multi: { [q4.id]: st3.multi[q4.id] } }));   // what state.json holds at the "crash"
+  A.m.cancel(q4.id);   // the old instance is gone
+  const B = mk(st4, vmap, 'w'), slow = st4.multi[q4.id].tasks[0];
+  await B.m.tick(); await until(() => slow.reviewConv, 'review after restart');
+  assert.equal(slow.status, 'review'); assert.equal(convs3[slow.reviewConv].seat, 'ops'); assert.match(B.sends.at(-1).text, /cold-eye/);
+  const nR = B.sends.length, stC = JSON.parse(JSON.stringify(st4)), C = mk(stC, vmap, 'x');
+  await C.m.tick(); assert.equal(C.sends.length, 0, 'a reviewer already running is not started again'); assert.equal(stC.multi[q4.id].tasks[0].status, 'review');
+  verdict(q4, slow, { verdict: 'PASS', reasons: [], evidence: [] }); B.m.settled(convs3[slow.reviewConv], {});
+  assert.equal(slow.status, 'done'); await B.m.tick(); assert.equal(st4.multi[q4.id].status, 'integrating'); assert.equal(B.sends.length, nR + 1);
+  B.m.cancel(q4.id); C.m.cancel(q4.id);
+
+  // no 'review' discipline in the map: the owner seat reviews, still in a new conversation
+  const D = mk({}, { copy: 'info' }, 'y');
+  const q5 = D.m.create({ name: 'Owner Review', brief: 'b' }); await D.m.tick();
+  fs.writeFileSync(path.join(q5.dir, '.multi', 'plan.json'), JSON.stringify({ tasks: [{ id: 'one', discipline: 'copy', brief: 'x' }] }));
+  D.m.settled(convs3[q5.planConv], {}); D.m.approve(q5.id); await D.m.tick();
+  out(q5, 'one'); D.m.settled(convs3[q5.tasks[0].conv], {}); await until(() => q5.tasks[0].reviewConv, 'owner reviewer');
+  assert.equal(convs3[q5.tasks[0].reviewConv].seat, owner); assert.notEqual(q5.tasks[0].reviewConv, q5.tasks[0].conv);
+  D.m.cancel(q5.id);
+
+  // a reviewer that never settles (host lost): Retry on 'review' sends a fresh reviewer, no fix round; the replaced reviewer's late verdict does not count
+  const E = mk({}, vmap, 'z');
+  const q6 = E.m.create({ name: 'Lost Reviewer', brief: 'b' }); await E.m.tick();
+  fs.writeFileSync(path.join(q6.dir, '.multi', 'plan.json'), JSON.stringify({ tasks: [{ id: 'lost', discipline: 'copy', brief: 'x' }, { id: 'busy', discipline: 'backend', brief: 'y' }] }));
+  E.m.settled(convs3[q6.planConv], {}); E.m.approve(q6.id); await E.m.tick();
+  const [lost, busy] = q6.tasks;
+  out(q6, 'lost'); E.m.settled(convs3[lost.conv], {}); await until(() => lost.reviewConv, 'lost reviewer');
+  const lr1 = lost.reviewConv, lk1 = lost.reviewKey, nL = E.sends.length;
+  E.m.retry(q6.id, 'lost'); await until(() => lost.reviewConv && lost.reviewConv !== lr1, 'fresh reviewer after Retry');
+  assert.equal(lost.status, 'review'); assert.ok(!lost.attempts, 'Retry on review is not a fix round');
+  assert.equal(E.sends.length, nL + 1); assert.ok(!E.sends.at(-1).conversationId, 'a NEW reviewer conversation');
+  assert.notEqual(lost.reviewKey, lk1); assert.match(E.sends.at(-1).text, new RegExp(`lost\\.${lost.reviewKey}\\.json`));
+  fs.writeFileSync(reviewFile(q6.dir, 'lost', lk1), JSON.stringify({ verdict: 'PASS' }));   // the replaced reviewer writes late, into its own file
+  E.m.settled(convs3[lr1], {}); assert.equal(lost.status, 'review', 'the replaced reviewer\'s settle does not count');
+  E.m.settled(convs3[lost.reviewConv], {}); await until(() => lost.attempts === 1 && lost.status === 'running', 'stale verdict ignored');
+  assert.match(E.sends.at(-1).text, /reviewer gave no verdict/, 'a clean reviewer turn without its own verdict is still a FAIL');
+
+  // a reviewer that could not run (API error / a question): new reviewer, no fix round, nothing to the author; the 3rd such -> needs-you + board task
+  out(q6, 'busy'); E.m.settled(convs3[busy.conv], {}); await until(() => busy.reviewConv, 'busy reviewer 1');
+  const authorSends = () => E.sends.filter((s) => s.conversationId === busy.conv).length, a0 = authorSends();
+  for (const [i, o] of [[1, { error: 'API Error: 529 overloaded' }], [2, { needsAnswer: true }]]) {
+    const rv = busy.reviewConv; E.m.settled(convs3[rv], o);
+    await until(() => busy.reviewConv && busy.reviewConv !== rv, 'new reviewer ' + i);
+    assert.equal(busy.status, 'review'); assert.equal(busy.reviewTries, i); assert.ok(!busy.attempts, 'a reviewer that could not run is not a fix round');
+  }
+  assert.equal(authorSends(), a0, 'the author gets no pointless fix');
+  const tn0 = todos.length; E.m.settled(convs3[busy.reviewConv], { error: 'quota: gave up' });
+  assert.equal(busy.status, 'needs-you'); assert.match(busy.error, /reviewer could not run/); assert.ok(!busy.attempts);
+  assert.equal(todos.length, tn0 + 1); assert.match(todos.at(-1), /reviewer could not run/); assert.match(todos.at(-1), /busy/);
+  E.m.cancel(q6.id);
+
+  if (process.platform !== 'win32') {
+    // the check's exit decides even when it leaves a child behind (`sleep 30 &` keeps the pipes open); that child is killed with its group.
+    // A check left running by an earlier console instance (its pid file) is killed before the check starts again.
+    const F = mk({}, vmap, 'u'), alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    const q7 = F.m.create({ name: 'Background Check', brief: 'b' }); await F.m.tick();
+    fs.writeFileSync(path.join(q7.dir, '.multi', 'plan.json'), JSON.stringify({ tasks: [{ id: 'bg', discipline: 'copy', brief: 'x', check: 'sleep 30 & echo $! > bg.pid' }, { id: 'old', discipline: 'backend', brief: 'y', check: js('process.exit(0)') }, { id: 'stale', discipline: 'backend', brief: 'z', check: js('process.exit(0)') }] }));
+    F.m.settled(convs3[q7.planConv], {}); F.m.approve(q7.id); await F.m.tick();
+    const [bg, old, stale] = q7.tasks, t1 = Date.now();
+    out(q7, 'bg'); F.m.settled(convs3[bg.conv], {}); await until(() => bg.reviewConv, 'bg check passes', 5000);
+    assert.ok(Date.now() - t1 < 5000, 'a background child does not hold the check');
+    const bgPid = Number(fs.readFileSync(path.join(q7.dir, 'bg.pid'), 'utf8')); await until(() => !alive(bgPid), 'background sleep killed', 3000);
+    assert.ok(!fs.existsSync(path.join(q7.dir, '.multi', 'check-bg.pid')), 'pid file removed when the check is done');
+    if (fs.existsSync('/proc/self/stat')) {   // the pid file's start time comes from /proc (Linux); macOS has none, so a leftover is never matched there
+    const left = spawn('sleep', ['30'], { detached: true, stdio: 'ignore' }), leftExit = new Promise((r) => left.on('exit', (c, s) => r(s)));
+    const st = (pid) => fs.readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').pop().split(' ')[19];
+    // A pid file whose start time does not match (the pid was reused after a crash) must NOT kill that group.
+    const other = spawn('sleep', ['30'], { detached: true, stdio: 'ignore' });
+    fs.writeFileSync(path.join(q7.dir, '.multi', 'check-stale.pid'), other.pid + ' 1');
+    out(q7, 'stale'); F.m.settled(convs3[stale.conv], {}); await until(() => stale.reviewConv, 'stale check');
+    assert.ok(alive(other.pid), 'a reused pid with another start time is left alone'); other.kill('SIGKILL');
+    // A real leftover (pid + matching start time) is killed before the check starts.
+    fs.writeFileSync(path.join(q7.dir, '.multi', 'check-old.pid'), left.pid + ' ' + st(left.pid));
+    out(q7, 'old'); F.m.settled(convs3[old.conv], {}); await until(() => old.reviewConv, 'old check');
+    assert.equal(await leftExit, 'SIGKILL', 'the leftover check group was killed first');
+    }
+    F.m.cancel(q7.id);
+  }
+}
 fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(path.dirname(discFile), { recursive: true, force: true });
 console.log('test-multi: all passed');

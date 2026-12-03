@@ -15,7 +15,7 @@
 - **Freigaben:** Modi `auto`, `ask` (Karten Erlauben / Ablehnen) und `bypass` pro Unterhaltung.
 - **Nutzungsanzeigen:** 5-Stunden- und Wochenfenster pro Seat, Reset-Zeit, Warnung bei 90 %; es wird auf den Reset gewartet, nie auf ein anderes Konto ausgewichen.
 - **Handy:** installierbare PWA über Tailscale und ein Telegram-Bot mit Buttons, Antworten, Fotos und Dateien.
-- **Mehrseitige Projekte:** ein Briefing, mehrere Seats, Abhängigkeiten und eine abschließende Integration.
+- **Mehrseitige Projekte:** ein Briefing, mehrere Seats, Abhängigkeiten und eine abschließende Integration. Jede Aufgabe gilt erst als fertig, wenn ihr Prüfbefehl durchläuft und ein unabhängiger Reviewer in einem neuen Chat PASS gibt; nach zwei Korrekturrunden landet sie bei dir.
 - **15 Sprachen** für Seite und Bot, Hebräisch und Arabisch von rechts nach links.
 
 **Feste Regel:** Jeder Seat gehört zu einem Konto. Ein Seat am Limit wartet auf den Reset; Arbeit wird nie auf ein anderes Konto verschoben, um ein Limit zu umgehen.

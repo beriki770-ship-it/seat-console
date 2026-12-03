@@ -247,6 +247,7 @@
   "projects.nothingRunning": "Nothing running. Pick a folder or write a brief.",
   "projects.waitsFor": "waits for the {seat} limit reset {when}",
   "projects.retry": "Retry",
+  "projects.reviewChat": "Reviewer chat",
   "projects.continue": "Continue",
   "projects.after": "after {tasks}",
   "projects.approve": "Approve plan and dispatch",
@@ -320,6 +321,9 @@
   "mstatus.needs-answer": "needs your answer",
   "mstatus.stuck": "stopped without a .multi/out file",
   "mstatus.error": "error",
+  "mstatus.verifying": "verifying",
+  "mstatus.review": "in review",
+  "mstatus.needs-you": "needs you",
 
   "set.title": "Settings",
   "set.subtitle": "What is set up on this computer and what is turned on.",

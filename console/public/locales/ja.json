@@ -243,6 +243,7 @@
   "projects.nothingRunning": "実行中のものはありません。フォルダを選ぶか、ブリーフを書いてください。",
   "projects.waitsFor": "{seat} の上限リセット（{when}）を待機中",
   "projects.retry": "再試行",
+  "projects.reviewChat": "レビューのチャット",
   "projects.continue": "続行",
   "projects.after": "{tasks} の後",
   "projects.approve": "計画を承認して割り当て",
@@ -314,6 +315,9 @@
   "mstatus.needs-answer": "回答が必要",
   "mstatus.stuck": ".multi/out ファイルなしで停止",
   "mstatus.error": "エラー",
+  "mstatus.verifying": "検証中",
+  "mstatus.review": "レビュー中",
+  "mstatus.needs-you": "対応が必要",
 
   "set.title": "設定",
   "set.subtitle": "このコンピューターで設定済みのものと、オンになっているもの。",

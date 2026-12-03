@@ -247,6 +247,7 @@
   "projects.nothingRunning": "Çalışan bir şey yok. Bir klasör seç veya brif yaz.",
   "projects.waitsFor": "{seat} limit sıfırlamasını bekliyor ({when})",
   "projects.retry": "Yeniden dene",
+  "projects.reviewChat": "İnceleme sohbeti",
   "projects.continue": "Devam et",
   "projects.after": "{tasks} sonrasında",
   "projects.approve": "Planı onayla ve dağıt",
@@ -320,6 +321,9 @@
   "mstatus.needs-answer": "yanıtın gerekli",
   "mstatus.stuck": ".multi/out dosyası olmadan durdu",
   "mstatus.error": "hata",
+  "mstatus.verifying": "doğrulanıyor",
+  "mstatus.review": "incelemede",
+  "mstatus.needs-you": "sana ihtiyaç var",
 
   "set.title": "Ayarlar",
   "set.subtitle": "Bu bilgisayarda neyin kurulu ve neyin açık olduğu.",

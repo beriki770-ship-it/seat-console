@@ -15,7 +15,7 @@
 - **Aprovações:** modos `auto`, `ask` (cartões Permitir / Negar) e `bypass` por conversa.
 - **Medidores de uso:** janela de 5 horas e semanal por assento, horário de reset, aviso em 90 %; espera o reset, nunca troca de conta.
 - **Celular:** PWA instalável via Tailscale e bot do Telegram com botões, respostas, fotos e arquivos.
-- **Projetos multilaterais:** um briefing, vários assentos, dependências e uma integração final.
+- **Projetos multilaterais:** um briefing, vários assentos, dependências e uma integração final. Uma tarefa só conta como concluída quando passa no comando de verificação e um revisor independente, numa conversa nova, dá PASS; depois de duas rodadas de correção, ela volta para você.
 - **15 idiomas** na página e no bot, hebraico e árabe da direita para a esquerda.
 
 **Regra fixa:** cada assento pertence a uma conta. Um assento no limite espera o reset; o trabalho nunca vai para outra conta para driblar um limite.

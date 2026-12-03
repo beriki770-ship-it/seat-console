@@ -628,7 +628,7 @@ async function loadMulti() {
 }
 // Sidebar: one entry to the page + the projects still going, each a link to its card.
 function showMultiSide() {
-  const act = multiData.projects.filter(ACTIVE), ask = act.filter((p) => p.status === 'plan-ready' || p.status.endsWith('error') || p.tasks.some((t) => ['error', 'stuck', 'needs-answer'].includes(t.status))).length;
+  const act = multiData.projects.filter(ACTIVE), ask = act.filter((p) => p.status === 'plan-ready' || p.status.endsWith('error') || p.tasks.some((t) => ['error', 'stuck', 'needs-answer', 'needs-you'].includes(t.status))).length;
   const pb = $('projbtn'), bd = pb.querySelector('.rbadge');
   bd.hidden = !ask; bd.textContent = ask ? num(ask) : ''; pb.title = t('projects.open') + (ask ? ' · ' + t('projects.needYou', { n: num(ask) }) : ''); pb.setAttribute('aria-label', pb.title);
   $('multi').innerHTML = act.length ? `<div class="mruns">${act.map((p) => `<a class="mline" href="#project/${encodeURIComponent(p.dir)}"><span class="dot working"></span><span dir="auto">${esc(p.name)}</span><small>${esc(mstatus(p.status))}${p.tasks.length ? ` · ${num(p.tasks.filter((x) => x.status === 'done').length)}/${num(p.tasks.length)}` : ''}</small></a>`).join('')}</div>` : '';   // a running run opens its project's page
@@ -637,7 +637,7 @@ function showMultiSide() {
 // related to it, or a run), its runs as one line each, finished runs behind a toggle. Tasks, conversations and run controls live on the project page.
 const sameDir = (a, b) => a.replace(/[\\/]+$/, '') === b.replace(/[\\/]+$/, '');
 const runLine = (p) => {
-  const done = p.tasks.filter((k) => k.status === 'done').length, hot = p.status === 'plan-ready' || p.status.endsWith('error') || p.tasks.some((k) => ['error', 'stuck', 'needs-answer'].includes(k.status));
+  const done = p.tasks.filter((k) => k.status === 'done').length, hot = p.status === 'plan-ready' || p.status.endsWith('error') || p.tasks.some((k) => ['error', 'stuck', 'needs-answer', 'needs-you'].includes(k.status));
   return `<a class="po-run${ACTIVE(p) ? '' : ' is-done'}" id="multi-${esc(p.id)}" href="#project/${encodeURIComponent(p.dir)}"><span class="po-rn" dir="auto">${esc(p.name)}</span>`
     + (p.tasks.length ? `<span class="pj-rail po-rail" aria-hidden="true">${p.tasks.map((k) => `<i class="s-${SEG[k.status] || 'queued'}"></i>`).join('')}</span><span class="pj-of">${t('projects.of', { done: num(done), n: num(p.tasks.length) })}</span>` : '')
     + `<span class="po-st${hot ? ' pj-hot' : ''}">${esc(mstatus(p.status))}</span></a>`;
@@ -689,7 +689,7 @@ const ago = (ms) => { const s = (ms - Date.now()) / 1e3, a = Math.abs(s), [v, u]
 const tm = (ms) => !Number.isFinite(ms) || !ms ? '' : `<time datetime="${new Date(ms).toISOString()}" title="${esc(when(ms))}">${esc(ago(ms))}</time>`;
 const ico = (d, cls = '') => `<svg class="pj-ico ${cls}" viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
 const ICO = { check: 'M5 12.5l4.5 4.5L19 7.5', arrow: 'M5 12h13M13 6l6 6-6 6', back: 'M19 12H6M11 6l-6 6 6 6', branch: 'M7 4v11M7 15a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM17 4a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM17 9c0 4.5-5 4-10 7', menu: 'M4 7h16M4 12h16M4 17h16' };
-const SEG = { done: 'done', running: 'run', error: 'bad', stuck: 'bad', 'needs-answer': 'bad' };   // run rail: task status -> segment look (anything else is queued)
+const SEG = { done: 'done', running: 'run', error: 'bad', stuck: 'bad', 'needs-answer': 'bad', 'needs-you': 'bad', verifying: 'run', review: 'run' };   // run rail: task status -> segment look (anything else is queued)
 const DOT = { stopped: '' };   // status -> dot class where they differ (a stopped conversation shows a plain dot)
 function renderProject() {
   const d = projData, name = d?.name || projDir, parts = name.split(/[\\/]/), leaf = parts.pop(), crumb = parts.join(' / ');
@@ -742,9 +742,10 @@ function pjRun(p) {
     + (p.status === 'plan-error' ? retry('plan', t('projects.retryPlan')) : '') + (p.status === 'integrate-error' ? retry('integrate', t('projects.retryIntegration')) : '')
     + (ACTIVE(p) ? `<button data-mcancelp="${esc(p.id)}">${t('projects.cancel')}</button>` : '');
   const cv = (id) => `#project/${encodeURIComponent(projDir)}/c/${esc(id)}`, tt = (k) => k.conv ? `<a href="${cv(k.conv)}" dir="auto">${esc(k.title)}</a>` : `<span dir="auto">${esc(k.title)}</span>`;
-  const task = (k) => `<li class="pj-task s-${SEG[k.status] || 'queued'}"><i class="pj-sq" aria-hidden="true"></i><div>${tt(k)}<small><bdi>${esc(k.discipline)} → ${esc(k.seat)}</bdi> · ${esc(mstatus(k.status))}${k.status === 'pending' && k.waitUntil ? ' · ' + t('projects.waitsFor', { seat: `<bdi>${esc(k.seat)}</bdi>`, when: when(k.waitUntil) }) : ''}${k.deps.length && k.status !== 'done' ? ' · ' + t('projects.after', { tasks: `<bdi>${esc(k.deps.join(', '))}</bdi>` }) : ''}</small>`
+  const rv = (k) => k.reviewConv ? ` · <a href="${cv(k.reviewConv)}">${t('projects.reviewChat')}</a>` : '';
+  const task = (k) => `<li class="pj-task s-${SEG[k.status] || 'queued'}"><i class="pj-sq" aria-hidden="true"></i><div>${tt(k)}<small><bdi>${esc(k.discipline)} → ${esc(k.seat)}</bdi> · ${esc(mstatus(k.status))}${k.status === 'pending' && k.waitUntil ? ' · ' + t('projects.waitsFor', { seat: `<bdi>${esc(k.seat)}</bdi>`, when: when(k.waitUntil) }) : ''}${rv(k)}${k.deps.length && k.status !== 'done' ? ' · ' + t('projects.after', { tasks: `<bdi>${esc(k.deps.join(', '))}</bdi>` }) : ''}</small>`
     + `${k.unknownActions ? `<small class="pj-err" title="${t('conv.unknownTitle')}">${t('conv.unknownActions', { n: num(k.unknownActions) })}</small>` : ''}${k.error || k.sendError ? `<small class="pj-err" dir="auto">${esc(k.error || k.sendError)}</small>` : ''}</div>`
-    + `${['error', 'stuck', 'needs-answer', 'running'].includes(k.status) && p.status === 'running' ? retry(k.id, k.status === 'running' ? t('projects.continue') : t('projects.retry')) : ''}</li>`;
+    + `${['error', 'stuck', 'needs-answer', 'needs-you', 'running', 'review'].includes(k.status) && p.status === 'running' ? retry(k.id, k.status === 'running' ? t('projects.continue') : t('projects.retry')) : ''}</li>`;
   const links = [p.planConv && `<a href="${cv(p.planConv)}">${t('projects.planConv')}</a>`, p.integrateConv && `<a href="${cv(p.integrateConv)}">${t('projects.integration')}</a>`].filter(Boolean).join(' · ');
   return `<article class="pj-run${ACTIVE(p) ? '' : ' is-done'}"><div class="pj-runhead"><h3 dir="auto">${esc(p.name)}</h3><span class="pj-of">${p.tasks.length ? t('project.complete', { done: num(done), n: num(p.tasks.length) }) : esc(mstatus(p.status))}</span></div>`
     + (p.tasks.length ? `<div class="pj-rail" aria-hidden="true">${p.tasks.map((k) => `<i class="s-${SEG[k.status] || 'queued'}" title="${esc(k.title)}"></i>`).join('')}</div>` : '')

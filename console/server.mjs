@@ -716,7 +716,7 @@ function settleDone(c) {
   // Two turns finishing within the throttle window: the later one stays pending (re-checked every second) and goes out when the window has passed, it is never dropped.
   if (!doneThrottle.allow(c.id)) return;
   const { info } = r.done; r.done = null;
-  if (c.multi) multi.settled(c, { needsAnswer: !!info.needsAnswer });   // multi-sided project: task done when its .multi/out file exists (multi.mjs)
+  if (c.multi) multi.settled(c, { needsAnswer: !!info.needsAnswer });   // multi-sided project: its .multi/out file starts check + review; done only on PASS (multi.mjs)
   if (!info.needsAnswer && quietRepeat(c, info.text)) { console.log(`[done] conv=${c.id.slice(0, 8)} notify=quiet (short repeat)`); return; }
   console.log(`[done] ${new Date().toISOString().slice(11, 19)} conv=${c.id.slice(0, 8)} notify=sent`);
   // The turn's files follow as replies to the done-message, under the same rules as /api/file (outFiles in hardening.mjs).
@@ -1409,12 +1409,14 @@ let modelsSnap = {};
 const multi = createMulti({ state, save: saveState, broadcast: () => broadcast({ multi: true }), deps: {
   map: DISC.map, owner: DISC.owner, seats: SEATS, root: DEFAULT_CWD, windows: (seat) => state.usage[seat]?.windows, log: console.log,
   send: (b) => send({ ...b, auto: true }).then((c) => { if (c.unknownDue && /UNKNOWN OUTCOME/.test(b.text)) { c.unknownDue = undefined; saveState(); } return c; }),   // a task message that carried the open intents: the user's next one need not repeat them
+  checkEnv: cleanEnv,   // a task's check command runs with the same env as the seats (no CLAUDE_* of this server's own session)
   models: () => modelsSnap,   // per seat, what the planner may pick from for each task (refreshModels below)
   unknown: (convId, prev) => [...(convId ? openOf(convId) : []), ...openElsewhere(prev)],   // a task's open intents (journal.mjs): its own conversation's + those of the earlier ones it replaced
   unknownCount: (ids) => ids.filter(Boolean).reduce((n, id) => n + openOf(id).length, 0),
   ctxPct: (id) => { const c = convOf(id); return c ? ctxView(c)?.pct ?? null : null; },   // token economy: how full a task's context window is
   freshAtPct: () => SET().projectsFreshAtPct ?? 40,
   idle: (id) => { const c = convOf(id); return !!c && !c.working && !c.turns && R(c).status !== 'working' && !R(c).perms.size; },
+  todo: (what) => { try { addTodo(TODOS_FILE, null, what, parseDue('+2h')); sendAll({ todos: true }); } catch (e) { console.log('[multi] todo: ' + e.message); } },   // a task that failed verification 3 times -> the user's board
   notify: (p, kind) => {
     const head = { 'plan-ready': '🧩 ' + t('bot.multi.planReady'), integrating: '🧩 ' + t('bot.multi.integrating'), done: '✅ ' + t('bot.multi.done'), 'integrate-error': '⚠️ ' + t('bot.multi.integrateError') }[kind] || kind;
     const lines = [`<b>${head}</b> · <i>${esc(p.name)}</i>`, `<code>${esc(p.dir)}</code>`, ...p.tasks.map((t) => `• ${esc(t.id)} → <b>${esc(t.seat)}</b> (${esc(t.discipline)})${t.deps.length ? ' ⟵ ' + esc(t.deps.join(', ')) : ''}`), `${PHONE}/#multi-${p.id}`];

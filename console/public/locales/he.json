@@ -251,6 +251,7 @@
   "projects.nothingRunning": "שום דבר לא רץ. אפשר לבחור תיקייה או לכתוב בריף.",
   "projects.waitsFor": "ממתין לאיפוס המכסה של {seat} {when}",
   "projects.retry": "ניסיון חוזר",
+  "projects.reviewChat": "שיחת הביקורת",
   "projects.continue": "המשך",
   "projects.after": "אחרי {tasks}",
   "projects.approve": "אישור התוכנית ושליחה",
@@ -326,6 +327,9 @@
   "mstatus.needs-answer": "נדרשת תשובה שלך",
   "mstatus.stuck": "נעצר בלי קובץ .multi/out",
   "mstatus.error": "שגיאה",
+  "mstatus.verifying": "בבדיקה",
+  "mstatus.review": "בביקורת",
+  "mstatus.needs-you": "צריך אותך",
 
   "set.title": "הגדרות",
   "set.subtitle": "מה מוגדר במחשב הזה ומה מופעל.",

@@ -247,6 +247,7 @@
   "projects.nothingRunning": "कुछ नहीं चल रहा। कोई फ़ोल्डर चुनें या ब्रीफ़ लिखें।",
   "projects.waitsFor": "{seat} की सीमा रीसेट का इंतज़ार, {when}",
   "projects.retry": "फिर कोशिश करें",
+  "projects.reviewChat": "समीक्षा चैट",
   "projects.continue": "जारी रखें",
   "projects.after": "{tasks} के बाद",
   "projects.approve": "प्लान मंज़ूर करें और भेजें",
@@ -320,6 +321,9 @@
   "mstatus.needs-answer": "आपका जवाब चाहिए",
   "mstatus.stuck": ".multi/out फ़ाइल के बिना रुका",
   "mstatus.error": "त्रुटि",
+  "mstatus.verifying": "जाँच जारी",
+  "mstatus.review": "समीक्षा में",
+  "mstatus.needs-you": "आपकी ज़रूरत",
 
   "set.title": "सेटिंग्स",
   "set.subtitle": "इस कंप्यूटर पर क्या सेट है और क्या चालू है।",

@@ -243,6 +243,7 @@
   "projects.nothingRunning": "没有正在运行的项目。选择一个文件夹或写一份需求。",
   "projects.waitsFor": "等待 {seat} 限额于 {when} 重置",
   "projects.retry": "重试",
+  "projects.reviewChat": "审核对话",
   "projects.continue": "继续",
   "projects.after": "在 {tasks} 之后",
   "projects.approve": "批准计划并分派",
@@ -314,6 +315,9 @@
   "mstatus.needs-answer": "需要你回答",
   "mstatus.stuck": "已停止，但没有 .multi/out 文件",
   "mstatus.error": "出错",
+  "mstatus.verifying": "验证中",
+  "mstatus.review": "审核中",
+  "mstatus.needs-you": "需要你处理",
 
   "set.title": "设置",
   "set.subtitle": "这台电脑上已设置了什么、开启了什么。",

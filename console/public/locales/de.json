@@ -247,6 +247,7 @@
   "projects.nothingRunning": "Nichts läuft. Wähle einen Ordner oder schreib ein Briefing.",
   "projects.waitsFor": "wartet auf den Limit-Reset von {seat} {when}",
   "projects.retry": "Wiederholen",
+  "projects.reviewChat": "Review-Chat",
   "projects.continue": "Weiter",
   "projects.after": "nach {tasks}",
   "projects.approve": "Plan freigeben und verteilen",
@@ -320,6 +321,9 @@
   "mstatus.needs-answer": "braucht deine Antwort",
   "mstatus.stuck": "ohne .multi/out-Datei gestoppt",
   "mstatus.error": "Fehler",
+  "mstatus.verifying": "wird geprüft",
+  "mstatus.review": "in Review",
+  "mstatus.needs-you": "braucht dich",
 
   "set.title": "Einstellungen",
   "set.subtitle": "Was auf diesem Computer eingerichtet und was eingeschaltet ist.",
