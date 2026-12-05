@@ -317,6 +317,8 @@ assert.ok(!m.view()[0].brief && !m.view()[0].tasks.some((t) => t.brief), 'view s
     S.m.settled(convs3[ui.conv], { turnAt: ui.doneAt }); assert.equal(todos.length, n0 + 1); assert.match(todos.at(-1), /ui .*app\.js.*qa /s); assert.doesNotMatch(todos.at(-1), /node_modules/);
     assert.equal(ui.status, 'done'); assert.equal(qa.status, 'running', 'nothing restarts by itself');
     S.m.settled(convs3[ui.conv], { turnAt: ui.doneAt }); assert.equal(todos.length, n0 + 1, 'the same change warns once');
+    const f2 = path.join(qs.dir, 'app2.js'); fs.writeFileSync(f2, 'v3'); const t2 = new Date(ui.staleWarnedAt + 1); fs.utimesSync(f2, t2, t2);
+    S.m.settled(convs3[ui.conv], { turnAt: ui.staleWarnedAt }); assert.equal(todos.length, n0 + 1, 'one warning per PASS: follow-up turns add none');
     S.m.cancel(qs.id); }
 
   // a reviewer that never settles (host lost): Retry on 'review' sends a fresh reviewer, no fix round; the replaced reviewer's late verdict does not count

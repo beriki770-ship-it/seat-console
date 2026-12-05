@@ -348,7 +348,8 @@ export function createMulti({ state, save, broadcast, deps }) {
   // same folder all the time, so the window keeps its files out unless they land during this very turn (the todo lists the files).
   function changedAfterDone(p, t, turnAt) {
     let since = t.doneAt; if (!since) try { since = fs.statSync(reviewFile(p.dir, t.id, t.reviewKey)).mtimeMs; } catch { return; }
-    since = Math.max(since, t.staleWarnedAt || 0, turnAt || 0);
+    if (t.staleWarnedAt >= since) return;   // one warning per PASS: a task that keeps working after it (follow-up turns) does not fill the board
+    since = Math.max(since, turnAt || 0);
     const changed = newerFiles(p.dir, since); if (!changed.length) return;
     t.staleWarnedAt = Date.now(); persist(p);
     const hit = new Set([t.id]); for (let grew = true; grew;) { grew = false; for (const x of p.tasks) if (!hit.has(x.id) && x.deps.some((d) => hit.has(d))) { hit.add(x.id); grew = true; } }
