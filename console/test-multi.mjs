@@ -300,6 +300,25 @@ assert.ok(!m.view()[0].brief && !m.view()[0].tasks.some((t) => t.brief), 'view s
   assert.equal(convs3[q5.tasks[0].reviewConv].seat, owner); assert.notEqual(q5.tasks[0].reviewConv, q5.tasks[0].conv);
   D.m.cancel(q5.id);
 
+  // a done task's conversation takes another turn and changes files : one board
+  // task naming the dependents already started on the old version; a turn without file changes, or a second settle, adds none
+  { const S = mk({}, vmap, 's');
+    const qs = S.m.create({ name: 'Stale', brief: 'b' }); await S.m.tick();
+    fs.writeFileSync(path.join(qs.dir, '.multi', 'plan.json'), JSON.stringify({ tasks: [{ id: 'ui', discipline: 'copy', brief: 'x' }, { id: 'qa', discipline: 'backend', brief: 'y', deps: ['ui'] }] }));
+    S.m.settled(convs3[qs.planConv], {}); S.m.approve(qs.id); await S.m.tick();
+    const [ui, qa] = qs.tasks;
+    out(qs, 'ui'); S.m.settled(convs3[ui.conv], {}); await until(() => ui.reviewConv, 'ui reviewer');
+    verdict(qs, ui, { verdict: 'PASS', reasons: [] }); S.m.settled(convs3[ui.reviewConv], {}); await until(() => qa.status === 'running', 'qa started');
+    const n0 = todos.length;
+    S.m.settled(convs3[ui.conv], {}); assert.equal(todos.length, n0, 'a turn that changed nothing: no warning');
+    const f = path.join(qs.dir, 'app.js'); fs.writeFileSync(f, 'v2'); const t1 = new Date(ui.doneAt + 1); fs.utimesSync(f, t1, t1);   // after the PASS, before the warning
+    fs.mkdirSync(path.join(qs.dir, 'node_modules'), { recursive: true }); fs.writeFileSync(path.join(qs.dir, 'node_modules', 'x.js'), '');
+    S.m.settled(convs3[ui.conv], { turnAt: ui.doneAt + 2 }); assert.equal(todos.length, n0, 'a file written before this turn began (a running dependent) is not this turn\'s change');
+    S.m.settled(convs3[ui.conv], { turnAt: ui.doneAt }); assert.equal(todos.length, n0 + 1); assert.match(todos.at(-1), /ui .*app\.js.*qa /s); assert.doesNotMatch(todos.at(-1), /node_modules/);
+    assert.equal(ui.status, 'done'); assert.equal(qa.status, 'running', 'nothing restarts by itself');
+    S.m.settled(convs3[ui.conv], { turnAt: ui.doneAt }); assert.equal(todos.length, n0 + 1, 'the same change warns once');
+    S.m.cancel(qs.id); }
+
   // a reviewer that never settles (host lost): Retry on 'review' sends a fresh reviewer, no fix round; the replaced reviewer's late verdict does not count
   const E = mk({}, vmap, 'z');
   const q6 = E.m.create({ name: 'Lost Reviewer', brief: 'b' }); await E.m.tick();

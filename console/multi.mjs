@@ -31,6 +31,22 @@ export function seatFor(map, discipline) {
 }
 
 // Epoch ms until which the seat is at a usage limit (a window at >= 99 % that has not reset yet), else 0.
+// Up to `max` project files (relative) modified after `since` (ms); VCS, dependencies, build/test output and the console's own .multi are not the work.
+const SKIP_DIRS = new Set(['.git', 'node_modules', '.multi', '.venv', 'venv', '__pycache__', 'dist', 'build', '.next', 'target', 'coverage', 'test-results', 'playwright-report', '.cache']);
+export function newerFiles(dir, since, max = 5) {
+  const out = [], stack = ['']; let seen = 0;
+  while (stack.length && out.length < max && seen < 20000) {
+    const rel = stack.pop(); let ents; try { ents = fs.readdirSync(path.join(dir, rel), { withFileTypes: true }); } catch { continue; }
+    for (const e of ents) {
+      if (++seen > 20000 || out.length >= max) break;
+      const r = rel ? rel + '/' + e.name : e.name;
+      if (e.isDirectory()) { if (!SKIP_DIRS.has(e.name)) stack.push(r); }
+      else if (e.isFile()) { try { if (fs.statSync(path.join(dir, r)).mtimeMs > since) out.push(r); } catch { /* gone meanwhile */ } }
+    }
+  }
+  return out;
+}
+
 export function blockedUntil(windows, now = Date.now()) {
   const full = Object.values(windows || {}).filter((w) => typeof w?.resetsAt === 'number' && w.resetsAt * 1000 > now && (w.utilization ?? 0) >= 0.99);
   return full.length ? Math.max(...full.map((w) => w.resetsAt * 1000)) + MARGIN_MS : 0;
@@ -273,7 +289,7 @@ export function createMulti({ state, save, broadcast, deps }) {
   }
 
   // A conversation of a project settled (its turn and its background work are over) or ended on an error.
-  function settled(c, { error = null, needsAnswer = false } = {}) {
+  function settled(c, { error = null, needsAnswer = false, turnAt = 0 } = {}) {
     const p = c.multi && state.multi[c.multi.pid]; if (!p) return;
     const key = c.multi.task;
     if (key === 'plan') {
@@ -296,7 +312,7 @@ export function createMulti({ state, save, broadcast, deps }) {
       const t = p.tasks.find((x) => x.id === key.slice(7));
       if (!t || t.status !== 'review' || t.reviewConv !== c.id) return;   // an old reviewer's late settle does not count
       let v = null; try { v = JSON.parse(fs.readFileSync(reviewFile(p.dir, t.id, t.reviewKey), 'utf8')); } catch { /* no or broken verdict file: FAIL below */ }
-      if (String(v?.verdict ?? '').trim().toUpperCase() === 'PASS') { t.status = 'done'; t.error = undefined; t.reviewTries = 0; persist(p); tick(); return; }
+      if (String(v?.verdict ?? '').trim().toUpperCase() === 'PASS') { t.status = 'done'; t.doneAt = Date.now(); t.error = undefined; t.reviewTries = 0; persist(p); tick(); return; }
       // The reviewer could not run (API error, 529, quota give-up) or asked a question: no judgement on the work, so no fix round and nothing
       // to the author. A new reviewer runs next pass; after MAX_REVIEW_TRIES such reviewers the task goes to the user. A clean turn without a verdict = FAIL below.
       if (!v && (error || needsAnswer)) {
@@ -314,13 +330,33 @@ export function createMulti({ state, save, broadcast, deps }) {
       const reasons = Array.isArray(v?.reasons) && v.reasons.length ? v.reasons.map(String) : [v ? 'reviewer verdict: ' + String(v.verdict) + ' without reasons' : 'reviewer gave no verdict'];
       return failed(p, t, 'The independent reviewer (' + reviewFile(p.dir, t.id, t.reviewKey) + ') found:\n' + reasons.map((r) => '- ' + r).join('\n'));
     }
-    const t = p.tasks.find((x) => x.id === key); if (!t || ['done', 'verifying', 'review', 'needs-you'].includes(t.status)) return;   // verification owns the task now
+    const t = p.tasks.find((x) => x.id === key);
+    if (t && t.status === 'done' && c.id === t.conv && !error) return changedAfterDone(p, t, turnAt);   // a finished task was asked for more
+    if (!t || ['done', 'verifying', 'review', 'needs-you'].includes(t.status)) return;   // verification owns the task now
     t.status = error ? 'error' : fs.existsSync(outFile(p, t.id)) ? 'verifying' : needsAnswer ? 'needs-answer' : 'stuck';
     t.error = error || undefined;
     // Token economy: a task that stopped unfinished in a conversation already past the threshold continues in a FRESH conversation on the
     // same seat (the long one would re-read its whole history from the cache on every turn). Not for errors or questions to the user; capped.
     if (t.status === 'stuck' && freshIfLong(t) && (t.freshCount || 0) <= FRESH_MAX) t.status = 'pending';
     persist(p); if (t.status === 'verifying' || t.status === 'pending') tick();
+  }
+
+  // A done task's own conversation took another turn (e.g. a finished frontend asked for a restyle broke the tests a later task
+  // had already written) and it changed project files: the tasks already started from its old output, and a sent integration, stand on a
+  // version that no longer exists, and the change itself was never verified. You get one board task per such turn; nothing restarts by itself.
+  // Only files modified during THIS turn (turnAt = its start; unknown after a restart = Infinity = no warning): a running dependent writes in the
+  // same folder all the time, so the window keeps its files out unless they land during this very turn (the todo lists the files).
+  function changedAfterDone(p, t, turnAt) {
+    let since = t.doneAt; if (!since) try { since = fs.statSync(reviewFile(p.dir, t.id, t.reviewKey)).mtimeMs; } catch { return; }
+    since = Math.max(since, t.staleWarnedAt || 0, turnAt || 0);
+    const changed = newerFiles(p.dir, since); if (!changed.length) return;
+    t.staleWarnedAt = Date.now(); persist(p);
+    const hit = new Set([t.id]); for (let grew = true; grew;) { grew = false; for (const x of p.tasks) if (!hit.has(x.id) && x.deps.some((d) => hit.has(d))) { hit.add(x.id); grew = true; } }
+    const started = p.tasks.filter((x) => x.id !== t.id && hit.has(x.id) && x.status !== 'pending').map((x) => x.id);
+    if (p.integrateSent) started.push('integration');
+    if (!started.length) return;   // nothing built on it yet: the dependents will start from the new version
+    deps.log?.(`[multi] ${p.id}/${t.id} changed after its PASS (${changed.join(', ')}); already started on the old version: ${started.join(', ')}`);
+    deps.todo?.(`🧩 Project ${p.name}: task ${t.id} (${t.title}) changed after it passed verification (${changed.join(', ')}), and the change itself was not verified. Tasks ${started.join(', ')} already started or were verified on the previous version and may break. To re-check them: Retry each one on the project page (it runs again in a fresh conversation).`);
   }
 
   // Step A of the verify loop: the task's "check" command. Not awaited by pass() (it may take 10 min); the in-memory set keeps one run per

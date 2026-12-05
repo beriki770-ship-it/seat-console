@@ -716,7 +716,7 @@ function settleDone(c) {
   // Two turns finishing within the throttle window: the later one stays pending (re-checked every second) and goes out when the window has passed, it is never dropped.
   if (!doneThrottle.allow(c.id)) return;
   const { info } = r.done; r.done = null;
-  if (c.multi) multi.settled(c, { needsAnswer: !!info.needsAnswer });   // multi-sided project: its .multi/out file starts check + review; done only on PASS (multi.mjs)
+  if (c.multi) multi.settled(c, { needsAnswer: !!info.needsAnswer, turnAt: info.out?.since });   // multi-sided project: its .multi/out file starts check + review; done only on PASS (multi.mjs)
   if (!info.needsAnswer && quietRepeat(c, info.text)) { console.log(`[done] conv=${c.id.slice(0, 8)} notify=quiet (short repeat)`); return; }
   console.log(`[done] ${new Date().toISOString().slice(11, 19)} conv=${c.id.slice(0, 8)} notify=sent`);
   // The turn's files follow as replies to the done-message, under the same rules as /api/file (outFiles in hardening.mjs).
