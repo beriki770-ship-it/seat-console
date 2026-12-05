@@ -199,7 +199,7 @@ assert.ok(!m.view()[0].brief && !m.view()[0].tasks.some((t) => t.brief), 'view s
   const todos = [], convs3 = {};
   const mk = (st, mp, prefix) => { const io = { sends: [], k: 0, logs: [] }; io.m = createMulti({ state: st, save: () => {}, broadcast: () => {}, deps: {
     map: mp, owner, seats: SEATS, root, now: () => T0, windows: () => undefined, notify: () => {}, log: (l) => io.logs.push(l), todo: (w) => todos.push(w),
-    checkEnv: () => ({ ...process.env, MULTI_CHECK_ENV: 'clean' }),   // the check gets the env the console hands it (server: cleanEnv)
+    working: (id) => !!io.busy?.has(id), checkEnv: () => ({ ...process.env, MULTI_CHECK_ENV: 'clean' }),   // the check gets the env the console hands it (server: cleanEnv)
     send: async (b) => { const c = b.conversationId ? convs3[b.conversationId] : (convs3[prefix + ++io.k] = { id: prefix + io.k, seat: b.seat }); io.sends.push({ ...b, seat: c.seat }); return c; } } }); return io; };
   const vmap = { copy: 'info', backend: 'dev', review: 'ops' };   // the reviewer seat differs from the owner (dev) and every task seat
   const st3 = {}, A = mk(st3, vmap, 'v');
@@ -229,6 +229,17 @@ assert.ok(!m.view()[0].brief && !m.view()[0].tasks.some((t) => t.brief), 'view s
   assert.match(r1.text, new RegExp(`text\\.${text.reviewKey}\\.json`), 'the reviewer is told its own verdict file');
   verdict(q3, text, { verdict: 'pass', reasons: [], evidence: ['text.txt exists'] }); A.m.settled(convs3[text.reviewConv], {});
   assert.equal(text.status, 'done', 'verdict compare is case-insensitive'); await A.m.tick(); assert.equal(api3.status, 'running', 'PASS releases the dependent');
+
+  // the map moves a discipline to another seat while its task runs: Retry starts a FRESH conversation on the new seat with the full task,
+  // never resends into the old seat's conversation
+  { const mmap = { copy: 'max' }, B = mk({}, mmap, 'm');
+    const qm = B.m.create({ name: 'Move', brief: 'b' }); await B.m.tick();
+    fs.writeFileSync(path.join(qm.dir, '.multi', 'plan.json'), JSON.stringify({ tasks: [{ id: 'res', discipline: 'copy', brief: 'research' }] }));
+    B.m.settled(convs3[qm.planConv], {}); B.m.approve(qm.id); await B.m.tick();
+    const [res] = qm.tasks, old = res.conv; assert.equal(convs3[old].seat, 'max');
+    mmap.copy = 'info'; B.m.settled(convs3[old], {}); B.m.retry(qm.id, 'res'); await B.m.tick();
+    assert.notEqual(res.conv, old, 'fresh conversation on the new seat'); assert.equal(convs3[res.conv].seat, 'info'); assert.ok(res.prevConvs.includes(old));
+    assert.ok(!B.sends.at(-1).conversationId && /YOUR TASK: res/.test(B.sends.at(-1).text), 'the full task goes to the new seat'); B.m.cancel(qm.id); }
 
   // check fails -> its output goes into the task's OWN conversation, out file moved aside; 2 fix rounds, the 3rd FAIL -> needs-you + one board task
   const fconv = flaky.conv;
@@ -297,6 +308,8 @@ assert.ok(!m.view()[0].brief && !m.view()[0].tasks.some((t) => t.brief), 'view s
   const [lost, busy] = q6.tasks;
   out(q6, 'lost'); E.m.settled(convs3[lost.conv], {}); await until(() => lost.reviewConv, 'lost reviewer');
   const lr1 = lost.reviewConv, lk1 = lost.reviewKey, nL = E.sends.length;
+  E.busy = new Set([lr1]); assert.throws(() => E.m.retry(q6.id, 'lost'), /reviewer is still working/, 'Retry while the reviewer works starts no second one');
+  assert.equal(lost.reviewConv, lr1); assert.equal(E.sends.length, nL); E.busy.clear();
   E.m.retry(q6.id, 'lost'); await until(() => lost.reviewConv && lost.reviewConv !== lr1, 'fresh reviewer after Retry');
   assert.equal(lost.status, 'review'); assert.ok(!lost.attempts, 'Retry on review is not a fix round');
   assert.equal(E.sends.length, nL + 1); assert.ok(!E.sends.at(-1).conversationId, 'a NEW reviewer conversation');

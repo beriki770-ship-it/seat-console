@@ -256,6 +256,10 @@ export function createMulti({ state, save, broadcast, deps }) {
           }
           if (t.status !== 'pending' || !t.deps.every((d) => done.has(d))) continue;
           let seat; try { seat = seatFor(deps.map, t.discipline); } catch (e) { t.status = 'error'; t.error = e.message; persist(p); continue; }   // disciplines.json lost it: this task stops, the others go on
+          // The map may have moved this discipline to another seat since the plan was approved: show the seat it really runs on, drop a model
+          // that seat does not have, and start a FRESH conversation there (the old seat's conversation cannot continue on another seat).
+          if (t.seat !== seat) { if (t.seat && t.conv) { (t.prevConvs ||= []).push(t.conv); t.conv = null; }
+            t.seat = seat; if (t.model && !(deps.models?.()?.[seat] || []).some((m) => m.id === t.model)) t.model = null; }
           // Open intents of the action journal (journal.mjs) ride along: the task's own conversation's and, for a fresh one, its predecessors'.
           // A failed verification (t.fix) goes back into the task's own conversation with the reasons; a fresh one gets the full task first.
           const text = t.conv ? (t.fix ? fixPrompt(t) : retryPrompt(t)) : taskPrompt(p, t) + (t.fix ? '\n\n' + fixPrompt(t) : '');
@@ -377,6 +381,8 @@ export function createMulti({ state, save, broadcast, deps }) {
       const t = p.tasks.find((x) => x.id === taskId); if (!t) throw new Error('unknown task');
       // A reviewer that never settles (its host was lost, its conversation deleted or not reattached) would hold 'review' forever:
       // Retry sends a fresh reviewer. Not a fix round. 'verifying' with no check running (lost by a crash) just runs its check again.
+      // ...but only when that reviewer is gone or stopped: Retry while it still works would start duplicate reviewers.
+      if (t.status === 'review' && t.reviewConv && deps.working?.(t.reviewConv)) throw new Error('task is in review (its reviewer is still working)');
       if (t.status === 'review') { t.reviewConv = null; t.error = undefined; persist(p); tick(); return p; }
       if (t.status === 'verifying') { if (checking.has(p.id + '/' + t.id)) throw new Error('task is verifying (its check is running)'); persist(p); tick(); return p; }
       if (!['error', 'stuck', 'needs-answer', 'needs-you'].includes(t.status) && !(t.status === 'running' && t.conv && deps.idle?.(t.conv))) throw new Error('task is ' + t.status);
