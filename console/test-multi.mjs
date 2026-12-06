@@ -196,9 +196,9 @@ assert.ok(!m.view()[0].brief && !m.view()[0].tasks.some((t) => t.brief), 'view s
 {
   const until = async (cond, what, ms = 15000) => { const t0 = Date.now(); while (!cond()) { if (Date.now() - t0 > ms) throw new Error('timed out waiting for ' + what); await new Promise((r) => setTimeout(r, 20)); } };
   const js = (code) => `"${process.execPath}" -e "${code}"`;   // portable check commands (no sh-only builtins)
-  const todos = [], convs3 = {};
+  const todos = [], closed = [], convs3 = {};
   const mk = (st, mp, prefix) => { const io = { sends: [], k: 0, logs: [] }; io.m = createMulti({ state: st, save: () => {}, broadcast: () => {}, deps: {
-    map: mp, owner, seats: SEATS, root, now: () => T0, windows: () => undefined, notify: () => {}, log: (l) => io.logs.push(l), todo: (w) => todos.push(w),
+    map: mp, owner, seats: SEATS, root, now: () => T0, windows: () => undefined, notify: () => {}, log: (l) => io.logs.push(l), todo: (w) => { todos.push(w); return 'td' + todos.length; }, todoClose: (id) => closed.push(id),
     working: (id) => !!io.busy?.has(id), checkEnv: () => ({ ...process.env, MULTI_CHECK_ENV: 'clean' }),   // the check gets the env the console hands it (server: cleanEnv)
     send: async (b) => { const c = b.conversationId ? convs3[b.conversationId] : (convs3[prefix + ++io.k] = { id: prefix + io.k, seat: b.seat }); io.sends.push({ ...b, seat: c.seat }); return c; } } }); return io; };
   const vmap = { copy: 'info', backend: 'dev', review: 'ops' };   // the reviewer seat differs from the owner (dev) and every task seat
@@ -271,7 +271,9 @@ assert.ok(!m.view()[0].brief && !m.view()[0].tasks.some((t) => t.brief), 'view s
   A.m.settled(convs3[api3.reviewConv], {}); await until(() => api3.attempts === 2 && api3.status === 'running', 'api fix 2');
   assert.match(A.sends.at(-1).text, /the \/health route is missing/);
   // the user's Retry on needs-you: fresh fix rounds, verification again (the out file is still there)
+  const flakyTodo = flaky.beriTodo; assert.ok(flakyTodo, 'the board task id is kept on the task');
   A.m.retry(q3.id, 'flaky'); assert.equal(flaky.attempts, 0); assert.equal(flaky.status, 'verifying');
+  assert.deepEqual(closed, [flakyTodo], 'Retry closes the board task that stopped it'); assert.equal(flaky.beriTodo, undefined);
   A.m.cancel(q3.id);
 
   // restart mid-verify: a new console instance on the saved state re-runs the running check, then reviews; a running reviewer is reattached, not redone

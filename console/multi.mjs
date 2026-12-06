@@ -331,7 +331,7 @@ export function createMulti({ state, save, broadcast, deps }) {
         if ((t.reviewTries || 0) >= MAX_REVIEW_TRIES) {
           t.status = 'needs-you'; t.error = ('reviewer could not run: ' + why).slice(0, 1500); persist(p);
           deps.log?.(`[multi] ${p.id}/${t.id} reviewer could not run ${MAX_REVIEW_TRIES + 1} times -> needs-you`);
-          deps.todo?.(`🧩 Project ${p.name}: task ${t.id} (${t.title}) stopped, its reviewer could not run ${MAX_REVIEW_TRIES + 1} times. Why: ${why.replace(/\s+/g, ' ').slice(0, 300)}. Where to look: ${path.join(p.dir, '.multi', 'out', t.id + '.md')}`);
+          t.beriTodo = deps.todo?.(`🧩 Project ${p.name}: task ${t.id} (${t.title}) stopped, its reviewer could not run ${MAX_REVIEW_TRIES + 1} times. Why: ${why.replace(/\s+/g, ' ').slice(0, 300)}. Where to look: ${path.join(p.dir, '.multi', 'out', t.id + '.md')}`); persist(p);   // keeps beriTodo so Retry can close it
           return;
         }
         t.reviewTries = (t.reviewTries || 0) + 1; t.error = `reviewer could not run (${t.reviewTries}/${MAX_REVIEW_TRIES}), a new one starts: ${why.slice(0, 200)}`;
@@ -433,7 +433,7 @@ If this message asks for changes to the work, do NOT build anything yourself: wr
     deps.log?.(`[multi] ${p.id}/${t.id} verification FAIL (${(t.attempts || 0) >= MAX_FIXES ? 'no fix rounds left -> needs-you' : `starting fix round ${(t.attempts || 0) + 1}/${MAX_FIXES}`})`);
     if ((t.attempts || 0) >= MAX_FIXES) {
       t.status = 'needs-you'; t.error = why.slice(0, 1500); persist(p);
-      deps.todo?.(`🧩 Project ${p.name}: task ${t.id} (${t.title}) failed verification ${MAX_FIXES + 1} times and stopped. Why: ${why.replace(/\s+/g, ' ').slice(0, 300)}. Where to look: ${reviewFile(p.dir, t.id, t.reviewKey)} and ${path.join(p.dir, '.multi', 'out')}`);
+      t.beriTodo = deps.todo?.(`🧩 Project ${p.name}: task ${t.id} (${t.title}) failed verification ${MAX_FIXES + 1} times and stopped. Why: ${why.replace(/\s+/g, ' ').slice(0, 300)}. Where to look: ${reviewFile(p.dir, t.id, t.reviewKey)} and ${path.join(p.dir, '.multi', 'out')}`); persist(p);   // keeps beriTodo so Retry can close it
       return;
     }
     t.attempts = (t.attempts || 0) + 1;
@@ -491,6 +491,8 @@ If this message asks for changes to the work, do NOT build anything yourself: wr
       if (!['error', 'stuck', 'needs-answer', 'needs-you'].includes(t.status) && !(t.status === 'running' && t.conv && deps.idle?.(t.conv))) throw new Error('task is ' + t.status);
       if (t.status === 'needs-you') {   // the user looked at it: a new verification with fresh fix rounds
         t.attempts = 0; t.reviewTries = 0; t.fix = undefined; t.reviewConv = null;
+        // the board task that stopped it is answered: it must not keep reminding
+        if (t.beriTodo) { deps.todoClose?.(t.beriTodo, `Retry: ${t.id} runs again`); t.beriTodo = undefined; }
         if (fs.existsSync(outFile(p, t.id))) { t.status = 'verifying'; t.error = undefined; persist(p); tick(); return p; }   // its out file is still on disk: verify it again, no new turn on its seat
       }
       for (const d of p.tasks) if (d.fixFor === t.id) d.fixFor = undefined;   // a retried gate no longer waits for its owners

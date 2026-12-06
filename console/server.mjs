@@ -1417,7 +1417,8 @@ const multi = createMulti({ state, save: saveState, broadcast: () => broadcast({
   freshAtPct: () => SET().projectsFreshAtPct ?? 40,
   idle: (id) => { const c = convOf(id); return !!c && !c.working && !c.turns && R(c).status !== 'working' && !R(c).perms.size; },
   working: (id) => { const c = convOf(id); return !!c && (!!c.working || !!c.turns || R(c).status === 'working'); },   // a live reviewer: Retry must not start a second one
-  todo: (what) => { try { addTodo(TODOS_FILE, null, what, parseDue('+2h')); sendAll({ todos: true }); } catch (e) { console.log('[multi] todo: ' + e.message); } },   // a task that failed verification 3 times -> the user's board
+  todo: (what) => { try { const id = addTodo(TODOS_FILE, null, what, parseDue('+2h')); sendAll({ todos: true }); return id; } catch (e) { console.log('[multi] todo: ' + e.message); } },   // a task that failed verification 3 times -> the user's board
+  todoClose: (id, why) => { try { markTodo(TODOS_FILE, id, 'done', why, { auto: true }); sendAll({ todos: true }); } catch (e) { console.log('[multi] todo close: ' + e.message); } },   // already closed by the user -> nothing to do
   notify: (p, kind) => {
     const head = { 'plan-ready': '🧩 ' + t('bot.multi.planReady'), integrating: '🧩 ' + t('bot.multi.integrating'), done: '✅ ' + t('bot.multi.done'), 'integrate-error': '⚠️ ' + t('bot.multi.integrateError') }[kind] || kind;
     const lines = [`<b>${head}</b> · <i>${esc(p.name)}</i>`, `<code>${esc(p.dir)}</code>`, ...p.tasks.map((t) => `• ${esc(t.id)} → <b>${esc(t.seat)}</b> (${esc(t.discipline)})${t.deps.length ? ' ⟵ ' + esc(t.deps.join(', ')) : ''}`), `${PHONE}/#multi-${p.id}`];
