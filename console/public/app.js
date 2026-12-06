@@ -737,6 +737,7 @@ function renderProject() {
 // A run of this folder: a segmented rail (one segment per task), the task being worked on, every task behind "Show all tasks"; same buttons as its card on the Projects page.
 function pjRun(p) {
   const done = p.tasks.filter((k) => k.status === 'done').length, cur = p.tasks.find((k) => k.status === 'running');
+  const ask = p.tasks.filter((k) => ['error', 'stuck', 'needs-answer', 'needs-you'].includes(k.status));
   const retry = (task, label = t('projects.retry')) => `<button data-mretry="${esc(p.id)}" data-task="${esc(task)}">${label}</button>`;
   const acts = (p.status === 'plan-ready' ? `<button class="primary" data-mapprove="${esc(p.id)}">${t('projects.approve')}</button>` : '')
     + (p.status === 'plan-error' ? retry('plan', t('projects.retryPlan')) : '') + (p.status === 'integrate-error' ? retry('integrate', t('projects.retryIntegration')) : '')
@@ -752,6 +753,7 @@ function pjRun(p) {
     + `<small class="pj-runmeta">${esc(mstatus(p.status))} · ${t('projects.owner', { seat: `<bdi>${esc(p.owner)}</bdi>` })} · ${t('projects.started', { when: when(p.createdAt) })}${p.status === 'planning' && p.waitUntil ? ' · ' + t('projects.waitsFor', { seat: `<bdi>${esc(p.owner)}</bdi>`, when: when(p.waitUntil) }) : ''}${links ? ' · ' + links : ''}</small>`
     + (cur && ACTIVE(p) ? `<p class="pj-now">${t('project.now', { task: tt(cur) })}</p>` : '')
     + `${p.error ? `<small class="pj-err">${esc(p.error)}</small>` : ''}${p.sendError ? `<small class="pj-err">${esc(p.sendError)}</small>` : ''}${acts ? `<div class="pj-acts">${acts}</div>` : ''}`
+    + (ask.length && ACTIVE(p) ? `<div class="pj-tasks pj-need"><ol>${ask.map(task).join('')}</ol></div>` : '')   // a stuck task and its Retry stay in sight, not behind "Show all tasks"
     + (p.tasks.length ? `<details class="pj-tasks" data-run="${esc(p.id)}"${projOpenRuns.has(p.id) ? ' open' : ''}><summary>${t('project.allTasks')}</summary><ol>${p.tasks.map(task).join('')}</ol></details>` : '') + `</article>`;
 }
 // ---- project context (#project/<dir>/c/<id>): a conversation opened from its project keeps a project bar on top (back, name, the project's live chats) ----
