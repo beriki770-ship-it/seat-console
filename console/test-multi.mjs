@@ -321,6 +321,52 @@ assert.ok(!m.view()[0].brief && !m.view()[0].tasks.some((t) => t.brief), 'view s
     S.m.settled(convs3[ui.conv], { turnAt: ui.staleWarnedAt }); assert.equal(todos.length, n0 + 1, 'one warning per PASS: follow-up turns add none');
     S.m.cancel(qs.id); }
 
+  // a gate (review/testing) FAILs: its findings go to the tasks it depends on (their own conversations), each fixes its own part; when all
+  // have answered the gate re-checks in its own conversation; the owners' changes raise no changed-after-PASS warning
+  { const G = mk({}, vmap, 'g');
+    const qg = G.m.create({ name: 'Gate', brief: 'b' }); await G.m.tick();
+    fs.writeFileSync(path.join(qg.dir, '.multi', 'plan.json'), JSON.stringify({ tasks: [{ id: 'fe', discipline: 'copy', brief: 'x' }, { id: 'be', discipline: 'backend', brief: 'y' }, { id: 'qa', discipline: 'review', brief: 'z', deps: ['fe', 'be'] }] }));
+    G.m.settled(convs3[qg.planConv], {}); G.m.approve(qg.id); await G.m.tick();
+    const [fe, be, qa] = qg.tasks;
+    for (const k of [fe, be]) { out(qg, k.id); G.m.settled(convs3[k.conv], {}); await until(() => k.reviewConv, k.id + ' reviewer'); verdict(qg, k, { verdict: 'PASS', reasons: [] }); G.m.settled(convs3[k.reviewConv], {}); }
+    await until(() => qa.status === 'running' && qa.conv, 'gate started');
+    out(qg, 'qa'); G.m.settled(convs3[qa.conv], {}); await until(() => qa.reviewConv, 'gate reviewer');
+    const n0 = todos.length, s0 = G.sends.length;
+    verdict(qg, qa, { verdict: 'FAIL', reasons: ['legal name in index.html (frontend)'] }); G.m.settled(convs3[qa.reviewConv], {});
+    assert.equal(qa.status, 'running'); assert.deepEqual(qa.waitFix, ['fe', 'be']); assert.equal(qa.attempts, 1);
+    await until(() => G.sends.length === s0 + 2, 'findings sent to both owners');
+    const toFe = G.sends.find((x, i) => i >= s0 && x.conversationId === fe.conv);
+    assert.ok(toFe && /legal name/.test(toFe.text) && /nothing of mine/.test(toFe.text) && /qa\.fail-1\.md/.test(toFe.text), 'owner gets the findings in its own conversation');
+    assert.equal(fe.status, 'done', 'an owner stays done while it fixes');
+    const f = path.join(qg.dir, 'index.html'); fs.writeFileSync(f, 'fixed'); const t1 = new Date(fe.doneAt + 1); fs.utimesSync(f, t1, t1);
+    G.m.settled(convs3[fe.conv], { turnAt: fe.doneAt }); assert.equal(qa.status, 'running', 'waits for the last owner'); assert.deepEqual(qa.waitFix, ['be']);
+    G.m.settled(convs3[be.conv], { error: 'boom' }); await until(() => G.sends.at(-1).conversationId === qa.conv, 'gate re-checks');
+    assert.match(G.sends.at(-1).text, /have answered/); assert.equal(qa.status, 'running'); assert.equal(todos.length, n0, 'requested fixes raise no warning');
+    G.m.cancel(qg.id); }
+
+  // The user writes in the plan conversation of a running project: the console adds a routing note; the planner's .multi/route.json goes into
+  // each task's own conversation, a task not started yet gets it with its brief, an unknown task is skipped, the file is never re-delivered
+  { const P = mk({}, vmap, 'p');
+    const qp = P.m.create({ name: 'Route', brief: 'b' }); await P.m.tick();
+    fs.writeFileSync(path.join(qp.dir, '.multi', 'plan.json'), JSON.stringify({ tasks: [{ id: 'a', discipline: 'copy', brief: 'x' }, { id: 'b', discipline: 'backend', brief: 'y', deps: ['a'] }] }));
+    P.m.settled(convs3[qp.planConv], {});
+    const planC = convs3[qp.planConv]; planC.multi = { pid: qp.id, task: 'plan' };
+    assert.equal(P.m.routeNote(planC), '', 'no note before the plan is approved');
+    P.m.approve(qp.id); await P.m.tick();
+    const [a, b] = qp.tasks; assert.match(P.m.routeNote(planC), /route\.json/); assert.match(P.m.routeNote(planC), /a \(.*-> info, running/);
+    const rf = path.join(qp.dir, '.multi', 'route.json'), s0 = P.sends.length;
+    fs.writeFileSync(rf, JSON.stringify([{ task: 'a', text: 'make it blue' }, { task: 'b', text: 'use red' }, { task: 'zz', text: 'x' }]));
+    P.m.settled(planC, {}); await until(() => P.sends.length === s0 + 1, 'routed to a');
+    assert.equal(P.sends.at(-1).conversationId, a.conv); assert.match(P.sends.at(-1).text, /make it blue/);
+    assert.deepEqual(b.extra, ['use red']); assert.ok(!fs.existsSync(rf), 'route.json is moved aside');
+    assert.ok(P.logs.some((l) => /skipped .*zz/.test(l)), 'unknown task logged');
+    P.m.settled(planC, {}); assert.equal(P.sends.length, s0 + 1, 'not delivered twice');
+    out(qp, 'a'); P.m.settled(convs3[a.conv], {}); await until(() => a.reviewConv, 'a reviewer'); verdict(qp, a, { verdict: 'PASS', reasons: [] }); P.m.settled(convs3[a.reviewConv], {});
+    await until(() => b.conv, 'b starts'); assert.match(P.sends.at(-1).text, /The user added later[\s\S]*use red/); assert.ok(!b.extra);
+    a.status = 'needs-you'; const s1 = P.sends.length; fs.writeFileSync(rf, JSON.stringify([{ task: 'a', text: 'later' }])); P.m.settled(planC, {});
+    assert.equal(P.sends.length, s1, 'a task waiting for the user is not written to directly'); assert.deepEqual(a.extra, ['later'], 'it gets the text with its next prompt');
+    P.m.cancel(qp.id); fs.writeFileSync(rf, JSON.stringify([{ task: 'b', text: 'x' }])); P.m.settled(planC, {}); assert.ok(fs.existsSync(rf), 'a cancelled project routes nothing'); }
+
   // a reviewer that never settles (host lost): Retry on 'review' sends a fresh reviewer, no fix round; the replaced reviewer's late verdict does not count
   const E = mk({}, vmap, 'z');
   const q6 = E.m.create({ name: 'Lost Reviewer', brief: 'b' }); await E.m.tick();

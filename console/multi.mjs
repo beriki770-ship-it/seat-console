@@ -124,6 +124,7 @@ Rules:
 
 export const retryPrompt = (t) => `Continue task ${t.id} (${t.title}) from where it stopped: check what is already on disk, finish it, and write .multi/out/${t.id}.md when it is done.`;
 
+const GATES = new Set(['review', 'testing']);   // disciplines whose FAIL is about the work of the tasks they depend on
 export const MAX_FIXES = 2;   // fix rounds after a failed verification; the next FAIL goes to the user (needs-you)
 const MAX_REVIEW_TRIES = 2;   // reviewers that could not run (API error, quota, a question) before the task goes to the user; not a fix round
 // One verdict file per reviewer (key drawn at its dispatch): a replaced reviewer that writes late cannot decide for the new one.
@@ -153,6 +154,15 @@ export const fixPrompt = (t) => `Task ${t.id} (${t.title}) did NOT pass verifica
 ${t.fix}
 
 Fix exactly these points on disk, re-check them yourself, then write .multi/out/${t.id}.md again (the previous one was moved aside to ${t.id}.fail-${t.attempts}.md). The check and a fresh independent review run again after that.`;
+
+// A gate task (review/testing) failed: its findings go to the tasks it checks, each fixes only what is its own (2026-12-06, CV project: the
+// review's fix rounds went into its own conversation, which cannot fix the frontend's or the PDF's files, so it dead-ended at the user).
+export const ownerFixPrompt = (p, g, d, report) => `The ${g.discipline} task ${g.id} (${g.title}) of the multi-sided project "${p.name}" checked the work and it did NOT pass. Its findings cover several tasks; some may not be yours:
+${g.fix}
+
+Its full report: ${report} and the files it names. The user's decisions in docs/DECISIONS.md (if it exists) win over anything else.
+
+Fix on disk every point that belongs to YOUR task ${d.id} (${d.title}) and leave the other tasks' files alone. Re-check your fixes yourself. When finished, end your turn with one line: which points you fixed, or "nothing of mine".`;
 
 export const integratePrompt = (p) => `All tasks of the multi-sided project "${p.name}" are done. You are the owner: run the final INTEGRATION and VERIFICATION.
 
@@ -278,8 +288,8 @@ export function createMulti({ state, save, broadcast, deps }) {
             t.seat = seat; if (t.model && !(deps.models?.()?.[seat] || []).some((m) => m.id === t.model)) t.model = null; }
           // Open intents of the action journal (journal.mjs) ride along: the task's own conversation's and, for a fresh one, its predecessors'.
           // A failed verification (t.fix) goes back into the task's own conversation with the reasons; a fresh one gets the full task first.
-          const text = t.conv ? (t.fix ? fixPrompt(t) : retryPrompt(t)) : taskPrompt(p, t) + (t.fix ? '\n\n' + fixPrompt(t) : '');
-          await dispatch(p, t.id, seat, withUnknown(text, deps.unknown?.(t.conv, t.prevConvs || []) || []), t.conv, `[${p.name}] ${t.title}`, (c) => { t.conv = c.id; t.status = 'running'; t.fix = undefined; }, t.model);   // the model the planner chose for this task (from its own seat's list)
+          const text = (t.conv ? (t.fix ? fixPrompt(t) : retryPrompt(t)) : taskPrompt(p, t) + (t.fix ? '\n\n' + fixPrompt(t) : '')) + (t.extra?.length ? '\n\nThe user added later (via the planner):\n' + t.extra.map((x) => '- ' + x).join('\n') : '');
+          await dispatch(p, t.id, seat, withUnknown(text, deps.unknown?.(t.conv, t.prevConvs || []) || []), t.conv, `[${p.name}] ${t.title}`, (c) => { t.conv = c.id; t.status = 'running'; t.fix = undefined; t.extra = undefined; }, t.model);   // the model the planner chose for this task (from its own seat's list)
         }
       }
       if (p.status === 'integrating' && !p.integrateSent) {
@@ -293,7 +303,7 @@ export function createMulti({ state, save, broadcast, deps }) {
     const p = c.multi && state.multi[c.multi.pid]; if (!p) return;
     const key = c.multi.task;
     if (key === 'plan') {
-      if (p.status !== 'planning' && p.status !== 'plan-error') return;
+      if (p.status !== 'planning' && p.status !== 'plan-error') return routeFromPlanner(p);   // the user wrote in the plan conversation of an approved project
       if (error) { p.status = 'plan-error'; p.error = error; return persist(p); }
       try {
         p.tasks = validatePlan(JSON.parse(fs.readFileSync(path.join(p.dir, '.multi', 'plan.json'), 'utf8')), deps.map, deps.models?.() || {});
@@ -331,6 +341,8 @@ export function createMulti({ state, save, broadcast, deps }) {
       return failed(p, t, 'The independent reviewer (' + reviewFile(p.dir, t.id, t.reviewKey) + ') found:\n' + reasons.map((r) => '- ' + r).join('\n'));
     }
     const t = p.tasks.find((x) => x.id === key);
+    if (t && t.fixFor && t.status === 'done' && c.id === t.conv) return ownerAnswered(p, t);   // an owner's turn on a gate's findings is over (an error or question too: the gate re-checks)
+    if (t && t.routed && c.id === t.conv) { t.routed = undefined; if (t.status === 'done') { t.doneAt = Date.now(); persist(p); return; } }   // the user's own request via the planner: no changed-after-PASS warning
     if (t && t.status === 'done' && c.id === t.conv && !error) return changedAfterDone(p, t, turnAt);   // a finished task was asked for more
     if (!t || ['done', 'verifying', 'review', 'needs-you'].includes(t.status)) return;   // verification owns the task now
     t.status = error ? 'error' : fs.existsSync(outFile(p, t.id)) ? 'verifying' : needsAnswer ? 'needs-answer' : 'stuck';
@@ -339,6 +351,47 @@ export function createMulti({ state, save, broadcast, deps }) {
     // same seat (the long one would re-read its whole history from the cache on every turn). Not for errors or questions to the user; capped.
     if (t.status === 'stuck' && freshIfLong(t) && (t.freshCount || 0) <= FRESH_MAX) t.status = 'pending';
     persist(p); if (t.status === 'verifying' || t.status === 'pending') tick();
+  }
+
+  // The planner's answer to the user in the plan conversation of an approved project: .multi/route.json = [{ task, text }] goes into each task's
+  // own conversation (a task not started yet gets it with its brief). Processed files are kept as route-<time>.json.
+  function routeFromPlanner(p) {
+    const f = path.join(p.dir, '.multi', 'route.json'); if (['plan-ready', 'cancelled'].includes(p.status) || !fs.existsSync(f)) return;
+    let list; try { list = JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) {
+      list = null; deps.log?.(`[multi] ${p.id} route.json: ${e.message}`);
+      deps.send({ conversationId: p.planConv, text: `[Console: ${f} could not be read (${e.message}), nothing was delivered. Write it again as valid JSON.]` }).catch(() => {});   // the planner already told the user it routed
+    }
+    try { fs.renameSync(f, path.join(p.dir, '.multi', `route-${now()}.json`)); } catch (e) { deps.log?.(`[multi] ${p.id} route.json move: ${e.message}`); return; }   // never delivered twice
+    for (const r of Array.isArray(list) ? list : []) {
+      const t = p.tasks.find((x) => x.id === r?.task), text = String(r?.text || '').trim();
+      if (!t || !text) { deps.log?.(`[multi] ${p.id} route: skipped ${JSON.stringify(r).slice(0, 120)} (unknown task or no text)`); continue; }
+      // Straight into the conversation only when it is finished or simply working; otherwise (not started, waiting for a dispatch, a fix,
+      // its owners, or the user) it rides along with the next prompt the console sends that task anyway.
+      if (!t.conv || !(t.status === 'done' || (t.status === 'running' && !t.waitFix))) { (t.extra ||= []).push(text); continue; }
+      t.routed = true;
+      deps.send({ conversationId: t.conv, text: `The user, via the planner of "${p.name}", for your task ${t.id} (${t.title}):\n${text}` })
+        .then((c) => { c.multi = { pid: p.id, task: t.id }; })
+        .catch((e) => { t.routed = undefined; deps.log?.(`[multi] ${p.id}/${t.id} route send failed: ${e.message}`); });
+    }
+    persist(p);
+  }
+  // The note the console adds to the user's message in the plan conversation of an approved project (server.mjs send): how to route it.
+  function routeNote(c) {
+    const p = c.multi?.task === 'plan' && state.multi[c.multi.pid];
+    if (!p || ['planning', 'plan-error', 'plan-ready', 'cancelled'].includes(p.status)) return '';
+    return `\n\n[Console note, not written by the user: project "${p.name}" is ${p.status}. Tasks: ${p.tasks.map((t) => `${t.id} (${t.title}) -> ${t.seat}, ${t.status}`).join('; ')}.
+If this message asks for changes to the work, do NOT build anything yourself: write ${path.join(p.dir, '.multi', 'route.json')} = [{"task":"<task id>","text":"<a self-contained instruction for that task's seat>"}], one entry per task that must act (the user's decisions also go into docs/DECISIONS.md). When your turn ends the console delivers each entry into that task's own conversation. Then tell the user in one short line which task got what. A question only: just answer.]`;
+  }
+
+  // An owner task finished its turn on a gate's findings: its changes were asked for (no changed-after-PASS warning); when the last owner
+  // has answered, the gate re-checks in its own conversation with the same findings.
+  function ownerAnswered(p, d) {
+    const g = p.tasks.find((x) => x.id === d.fixFor); d.fixFor = undefined; d.routed = undefined; d.doneAt = Date.now(); persist(p);
+    if (!g || g.status !== 'running' || !g.waitFix) return;
+    g.waitFix = g.waitFix.filter((x) => x !== d.id); if (g.waitFix.length) return persist(p);
+    g.waitFix = undefined; g.status = 'pending';
+    g.fix += `\n\nThese findings went to the tasks that own the work (${g.deps.join(', ')}) and they have answered. Do not fix their files yourself: re-check everything on disk against the user's decisions (docs/DECISIONS.md) and report.`;
+    persist(p); tick();
   }
 
   // A done task's own conversation took another turn (e.g. a finished frontend asked for a restyle broke the tests a later task
@@ -386,6 +439,19 @@ export function createMulti({ state, save, broadcast, deps }) {
     t.attempts = (t.attempts || 0) + 1;
     // The out file is the "task finished" trigger: move it aside so only a NEW one starts the next verification.
     try { if (fs.existsSync(outFile(p, t.id))) fs.renameSync(outFile(p, t.id), outFile(p, `${t.id}.fail-${t.attempts}`)); } catch (e) { deps.log?.(`[multi] ${p.id}/${t.id} move out file: ${e.message}`); }
+    const owners = GATES.has(t.discipline) ? t.deps.map((id) => p.tasks.find((x) => x.id === id)).filter((d) => d && d.status === 'done' && d.conv && !d.fixFor) : [];   // an owner busy with another gate's findings is left out
+    if (owners.length) {   // a gate: the owners fix, then the gate re-checks in its own conversation (still one fix round)
+      t.fix = why.slice(0, 4000); t.status = 'running'; t.reviewConv = null; t.waitFix = owners.map((d) => d.id);
+      t.error = `fix ${t.attempts}/${MAX_FIXES}: findings sent to ${t.waitFix.join(', ')}`; persist(p);
+      deps.log?.(`[multi] ${p.id}/${t.id} gate FAIL -> findings to ${t.waitFix.join(', ')}`);
+      for (const d of owners) {
+        d.fixFor = t.id;
+        deps.send({ conversationId: d.conv, text: ownerFixPrompt(p, t, d, outFile(p, `${t.id}.fail-${t.attempts}`)) })
+          .then((c) => { c.multi = { pid: p.id, task: d.id }; })
+          .catch((e) => { deps.log?.(`[multi] ${p.id}/${d.id} owner fix send failed: ${e.message}`); ownerAnswered(p, d); });
+      }
+      return;
+    }
     t.fix = why.slice(0, 4000); t.error = `fix ${t.attempts}/${MAX_FIXES}: ${why.slice(0, 300)}`; t.status = 'pending'; t.reviewConv = null;
     persist(p); tick();
   }
@@ -427,7 +493,8 @@ export function createMulti({ state, save, broadcast, deps }) {
         t.attempts = 0; t.reviewTries = 0; t.fix = undefined; t.reviewConv = null;
         if (fs.existsSync(outFile(p, t.id))) { t.status = 'verifying'; t.error = undefined; persist(p); tick(); return p; }   // its out file is still on disk: verify it again, no new turn on its seat
       }
-      t.status = 'pending'; t.error = undefined; freshIfLong(t);   // Retry/Continue into a long conversation starts a fresh one instead
+      for (const d of p.tasks) if (d.fixFor === t.id) d.fixFor = undefined;   // a retried gate no longer waits for its owners
+      t.status = 'pending'; t.error = undefined; t.waitFix = undefined; freshIfLong(t);   // Retry/Continue into a long conversation starts a fresh one instead
     }
     persist(p); tick();
     return p;
@@ -441,5 +508,5 @@ export function createMulti({ state, save, broadcast, deps }) {
   }
 
   const view = () => Object.values(state.multi).sort((a, b) => b.createdAt - a.createdAt).map(({ brief, ...p }) => ({ ...p, tasks: p.tasks.map(({ brief: _, fix: _f, ...t }) => ({ ...t, unknownActions: deps.unknownCount?.([t.conv, ...(t.prevConvs || [])]) || 0 })) }));
-  return { create, approve, retry, cancel, settled, tick, view, find: (short) => Object.values(state.multi).find((p) => p.id.startsWith(short)) };
+  return { create, approve, retry, cancel, settled, tick, view, routeNote, find: (short) => Object.values(state.multi).find((p) => p.id.startsWith(short)) };
 }

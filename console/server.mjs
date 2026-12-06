@@ -1218,7 +1218,7 @@ async function send(b) {
   pushEvent(c, { type: 'console_user', text: bt, ...(images.length ? { images } : {}), ...(files.length ? { files: files.map((f) => ({ name: f.stored, label: f.label, size: f.size })) } : {}) });
   const r = R(c); if (!c.turns) { r.turnFiles.clear(); r.turnWrites.clear(); r.turnAsks = []; r.turnAt = Date.now() - 2000; } // a second message mid-turn keeps the files the running turn already wrote; turnAt (2 s mtime slack): reply-named files count from here
   r.clampAt = 0; turnStart(c); setStatus(c, r.perms.size ? 'waiting' : 'working'); // clampAt of the previous result must not clamp this new turn before its first event
-  const text = (c.effort === 'ultracode' ? 'ultracode\n\n' + bt : bt) + files.map((f) => `\nAttached file: ${f.path} (${f.label}, ${sizeText(f.size)})`).join('');
+  const text = (c.effort === 'ultracode' ? 'ultracode\n\n' + bt : bt) + (!b.auto && c.multi ? multi.routeNote(c) : '') + files.map((f) => `\nAttached file: ${f.path} (${f.label}, ${sizeText(f.size)})`).join('');
   if (!writeProc(c, { type: 'user', message: { role: 'user', content: images.length ? [{ type: 'text', text }, ...images.map((n) => imageBlock(c, n))] : text } })) {
     turnEnd(c); setStatus(c, c.turns ? 'working' : 'error'); throw new Error('seat process is not accepting input, try again');
   }
