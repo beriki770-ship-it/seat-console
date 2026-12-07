@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
-import { createMulti, validatePlan, planPrompt, seatFor, blockedUntil, loadDisciplines, MARGIN_MS, reviewFile, isBg, BLOCK_MS, ROUTINE_MS } from './multi.mjs';
+import { PLANNER_RETRIES, createMulti, validatePlan, planPrompt, seatFor, blockedUntil, loadDisciplines, MARGIN_MS, reviewFile, isBg, BLOCK_MS, ROUTINE_MS } from './multi.mjs';
 import { shq } from './journal.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -368,7 +368,7 @@ assert.ok(!m.view()[0].brief && !m.view()[0].tasks.some((t) => t.brief), 'view s
     out(qp, 'a'); P.m.settled(convs3[a.conv], {}); await until(() => a.reviewConv, 'a reviewer'); verdict(qp, a, { verdict: 'PASS', reasons: [] }); P.m.settled(convs3[a.reviewConv], {});
     await until(() => b.conv, 'b starts'); assert.match(P.sends.at(-1).text, /The user added later[\s\S]*use red/); assert.ok(!b.extra);
     a.status = 'needs-you'; const s1 = P.sends.length; fs.writeFileSync(rf, JSON.stringify([{ task: 'a', text: 'later' }])); P.m.settled(planC, {});
-    assert.equal(P.sends.length, s1, 'a task waiting for the user is not written to directly'); assert.deepEqual(a.extra, ['later'], 'it gets the text with its next prompt');
+    assert.equal(P.sends.length, s1 + 1, 'a stopped task restarts with the planner\'s text (no Retry for the user)'); assert.match(P.sends.at(-1).text, /later/); assert.equal(a.plannerRetries, 1);
     P.m.cancel(qp.id); fs.writeFileSync(rf, JSON.stringify([{ task: 'b', text: 'x' }])); P.m.settled(planC, {}); assert.ok(fs.existsSync(rf), 'a cancelled project routes nothing'); }
 
   // a task added to a ready/running/done project (done -> running, the integration runs again), Run again on a done task
@@ -519,6 +519,11 @@ assert.ok(!m.view()[0].brief && !m.view()[0].tasks.some((t) => t.brief), 'view s
   busy.add(q.planConv); clock += BLOCK_MS; await B.tick(); assert.equal(toPlanner().length, 2, 'queued while the planner works');
   busy.delete(q.planConv); B.settled(cv[q.planConv], {}); await new Promise((r) => setImmediate(r));
   assert.equal(toPlanner().length, 3, 'sent on the planner\'s settle'); assert.match(toPlanner()[2].text, /b \(b\) is ERROR: API Error: 500/);
+  // a STOPPED (needs-you) task: the planner restarts it itself (the user never presses Retry), at most PLANNER_RETRIES times
+  const routeB = async (text) => { tb.status = 'needs-you'; fs.writeFileSync(path.join(q.dir, '.multi', 'route.json'), JSON.stringify([{ task: 'b', text }])); B.settled(cv[q.planConv], {}); await B.tick(); };
+  for (let i = 1; i <= PLANNER_RETRIES; i++) { await routeB('fix ' + i); assert.notEqual(tb.status, 'needs-you', 'planner restart ' + i); assert.equal(tb.plannerRetries, i); }
+  const np = toPlanner().length; await routeB('fix again'); assert.equal(tb.status, 'needs-you', 'over the cap: stays for the user');
+  assert.match(toPlanner().at(-1)?.text || '', /now ask the user/); assert.ok(toPlanner().length > np);
   // the plan conversation was deleted: the old path (board task kept on the task, Retry closes it) for what was queued and what comes later
   const tbConv = tb.conv; B.retry(q.id, 'b'); await B.tick(); fs.writeFileSync(path.join(q.dir, '.multi', 'out', 'b.md'), 'done'); B.settled(cv[tbConv], {}); await B.tick();
   for (let i = 0; i < 3; i++) { const rv = tb.reviewConv; B.settled(cv[rv], { error: 'overloaded' }); await B.tick(); }

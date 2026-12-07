@@ -125,6 +125,7 @@ Rules:
 export const retryPrompt = (t) => `Continue task ${t.id} (${t.title}) from where it stopped: check what is already on disk, finish it, and write .multi/out/${t.id}.md when it is done.`;
 
 const GATES = new Set(['review', 'testing']);   // disciplines whose FAIL is about the work of the tasks they depend on
+export const PLANNER_RETRIES = 2;   // planner restarts of one needs-you task before it must go to the user
 export const MAX_FIXES = 2;   // fix rounds after a failed verification; the next FAIL goes to the user (needs-you)
 const MAX_REVIEW_TRIES = 2;   // reviewers that could not run (API error, quota, a question) before the task goes to the user; not a fix round
 // One verdict file per reviewer (key drawn at its dispatch): a replaced reviewer that writes late cannot decide for the new one.
@@ -341,7 +342,7 @@ export function createMulti({ state, save, broadcast, deps }) {
         if ((t.reviewTries || 0) >= MAX_REVIEW_TRIES) {
           t.status = 'needs-you'; t.error = ('reviewer could not run: ' + why).slice(0, 1500); persist(p);
           deps.log?.(`[multi] ${p.id}/${t.id} reviewer could not run ${MAX_REVIEW_TRIES + 1} times -> needs-you`);
-          alert(p, true, `${t.id} (${t.title}) is STOPPED (needs-you): its reviewer could not run ${MAX_REVIEW_TRIES + 1} times. Why: ${why.replace(/\s+/g, ' ').slice(0, 300)}. Task note: ${path.join(p.dir, '.multi', 'out', t.id + '.md')}. Only Retry on the project page starts it again.`,
+          alert(p, true, `${t.id} (${t.title}) is STOPPED (needs-you): its reviewer could not run ${MAX_REVIEW_TRIES + 1} times. Why: ${why.replace(/\s+/g, ' ').slice(0, 300)}. Task note: ${path.join(p.dir, '.multi', 'out', t.id + '.md')}. Restart it yourself: a route.json entry {task, text} saying what must change (max ${PLANNER_RETRIES} times per task).`,
             { task: t.id, todo: `🧩 Project ${p.name}: task ${t.id} (${t.title}) stopped, its reviewer could not run ${MAX_REVIEW_TRIES + 1} times. Why: ${why.replace(/\s+/g, ' ').slice(0, 300)}. Where to look: ${path.join(p.dir, '.multi', 'out', t.id + '.md')}` });   // the fallback todo keeps beriTodo so Retry can close it
           return;
         }
@@ -395,7 +396,14 @@ export function createMulti({ state, save, broadcast, deps }) {
       // Straight into the conversation only when it is finished or simply working; otherwise (not started, waiting for a dispatch, a fix,
       // its owners, or the user) it rides along with the next prompt the console sends that task anyway.
       // A task that stopped on a question, an error or unfinished: the planner's answer is what it waited for, so it runs again with it (as Retry).
-      if (['needs-answer', 'stuck', 'error'].includes(t.status)) { const had = t.extra; (t.extra ||= []).push(text); try { retry(p.id, t.id); } catch (e) { t.extra = had; errs.push(`${t.id}: ${e.message}`); } continue; }
+      // needs-you too (planners kept asking the user to press Retry): the planner restarts it with what must change, at most
+      // PLANNER_RETRIES times per task, so a task that keeps failing still ends with the user instead of looping on tokens.
+      if (t.status === 'needs-you' && (t.plannerRetries || 0) >= PLANNER_RETRIES) { errs.push(`${t.id}: you already restarted it ${PLANNER_RETRIES} times; now ask the user`); continue; }
+      if (t.status === 'needs-you') {   // the failed note goes aside, so the task's OWN conversation does the fix (not a re-review of the same note)
+        t.plannerRetries = (t.plannerRetries || 0) + 1;
+        try { if (fs.existsSync(outFile(p, t.id))) fs.renameSync(outFile(p, t.id), outFile(p, `${t.id}.fail-planner-${t.plannerRetries}`)); } catch (e) { deps.log?.(`[multi] ${p.id}/${t.id} move out file: ${e.message}`); }
+      }
+      if (['needs-answer', 'stuck', 'error', 'needs-you'].includes(t.status)) { const had = t.extra; (t.extra ||= []).push(text); try { retry(p.id, t.id); } catch (e) { t.extra = had; errs.push(`${t.id}: ${e.message}`); } continue; }
       if (!t.conv || !(t.status === 'done' || (t.status === 'running' && !t.waitFix))) { (t.extra ||= []).push(text); continue; }
       t.routed = true;
       deps.send({ conversationId: t.conv, text: `The user, via the planner of "${p.name}", for your task ${t.id} (${t.title}):\n${text}` })
@@ -446,7 +454,7 @@ Then tell the user in one short line which task got what. A question only: just 
   const eventsPrompt = (p, q) => `[Console: background update for project "${p.name}" (${p.status}). Its task conversations run in the background and the user does not see them; you are their only contact for this project.
 ${q.map((e) => `- ${new Date(e.at).toISOString().slice(11, 16)} UTC ${e.block ? '(needs action) ' : ''}${e.text}`).join('\n')}
 
-Handle what you can yourself through .multi/route.json (see the note below): answer a task's question, give an errored or stuck task its next step, redo or add work. Ask the user in your reply ONLY what needs the user themselves: a decision, a login, money, a fact only they know (Retry on the project page is also theirs). Keep the reply short: one line per item, then their questions; nothing for them = one line.]` + routeNote({ multi: { pid: p.id, task: 'plan' } });
+Handle what you can yourself through .multi/route.json (see the note below): answer a task's question, give an errored or stuck task its next step, redo or add work. Ask the user in your reply ONLY what needs the user themselves: a decision, a login, money, a fact only they know (never ask them to press Retry: a {task, text} entry restarts a stopped task). Keep the reply short: one line per item, then their questions; nothing for them = one line.]` + routeNote({ multi: { pid: p.id, task: 'plan' } });
 
   // An owner task finished its turn on a gate's findings: its changes were asked for (no changed-after-PASS warning); when the last owner
   // has answered, the gate re-checks in its own conversation with the same findings.
@@ -498,7 +506,7 @@ Handle what you can yourself through .multi/route.json (see the note below): ans
     deps.log?.(`[multi] ${p.id}/${t.id} verification FAIL (${(t.attempts || 0) >= MAX_FIXES ? 'no fix rounds left -> needs-you' : `starting fix round ${(t.attempts || 0) + 1}/${MAX_FIXES}`})`);
     if ((t.attempts || 0) >= MAX_FIXES) {
       t.status = 'needs-you'; t.error = why.slice(0, 1500); persist(p);
-      alert(p, true, `${t.id} (${t.title}) is STOPPED (needs-you): it failed verification ${MAX_FIXES + 1} times. Why: ${why.replace(/\s+/g, ' ').slice(0, 300)}. Files: ${reviewFile(p.dir, t.id, t.reviewKey)} and ${path.join(p.dir, '.multi', 'out')}. Only Retry on the project page starts it again.`,
+      alert(p, true, `${t.id} (${t.title}) is STOPPED (needs-you): it failed verification ${MAX_FIXES + 1} times. Why: ${why.replace(/\s+/g, ' ').slice(0, 300)}. Files: ${reviewFile(p.dir, t.id, t.reviewKey)} and ${path.join(p.dir, '.multi', 'out')}. Restart it yourself: a route.json entry {task, text} saying what must change (max ${PLANNER_RETRIES} times per task).`,
         { task: t.id, todo: `🧩 Project ${p.name}: task ${t.id} (${t.title}) failed verification ${MAX_FIXES + 1} times and stopped. Why: ${why.replace(/\s+/g, ' ').slice(0, 300)}. Where to look: ${reviewFile(p.dir, t.id, t.reviewKey)} and ${path.join(p.dir, '.multi', 'out')}` });   // the fallback todo keeps beriTodo so Retry can close it
       return;
     }
