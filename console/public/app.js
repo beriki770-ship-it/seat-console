@@ -618,7 +618,7 @@ $('routines').onclick = async (e) => {
   if (r.conversationId) location.hash = r.conversationId;
 };
 // ---- Projects page (#projects) + multi-sided projects (multi.mjs): a brief -> plan on the owner seat -> one tap approves -> each task on the seat fixed for its discipline ----
-let convRefresh, projDir = null, projData = null, projFirst = false, projArchOpen = false, projMoreOpen = false, projOpenRuns = new Set(), projFinOpen = new Set(), startOpen = false, allOpen = false, projPrefill = null, multiData = { projects: [], disciplines: {}, owner: '', folders: [] }, folderQ = '', multiLoaded = false, focusId = null;
+let convRefresh, projDir = null, projData = null, projFirst = false, projArchOpen = false, projMoreOpen = false, projOpenRuns = new Set(), projAddOpen = new Set(), projFinOpen = new Set(), startOpen = false, allOpen = false, projPrefill = null, multiData = { projects: [], disciplines: {}, owner: '', folders: [] }, folderQ = '', multiLoaded = false, focusId = null;
 const mstatus = (s) => tk('mstatus.', s);
 const ACTIVE = (p) => !['done', 'cancelled'].includes(p.status);
 const onProjects = () => document.body.classList.contains('projects');
@@ -746,7 +746,15 @@ function pjRun(p) {
   const rv = (k) => k.reviewConv ? ` · <a href="${cv(k.reviewConv)}">${t('projects.reviewChat')}</a>` : '';
   const task = (k) => `<li class="pj-task s-${SEG[k.status] || 'queued'}"><i class="pj-sq" aria-hidden="true"></i><div>${tt(k)}<small><bdi>${esc(k.discipline)} → ${esc(k.seat)}</bdi> · ${esc(mstatus(k.status))}${k.status === 'pending' && k.waitUntil ? ' · ' + t('projects.waitsFor', { seat: `<bdi>${esc(k.seat)}</bdi>`, when: when(k.waitUntil) }) : ''}${rv(k)}${k.deps.length && k.status !== 'done' ? ' · ' + t('projects.after', { tasks: `<bdi>${esc(k.deps.join(', '))}</bdi>` }) : ''}</small>`
     + `${k.unknownActions ? `<small class="pj-err" title="${t('conv.unknownTitle')}">${t('conv.unknownActions', { n: num(k.unknownActions) })}</small>` : ''}${k.error || k.sendError ? `<small class="pj-err" dir="auto">${esc(k.error || k.sendError)}</small>` : ''}</div>`
-    + `${['error', 'stuck', 'needs-answer', 'needs-you', 'running', 'review'].includes(k.status) && p.status === 'running' ? retry(k.id, k.status === 'running' ? t('projects.continue') : t('projects.retry')) : ''}</li>`;
+    + `${['error', 'stuck', 'needs-answer', 'needs-you', 'running', 'review'].includes(k.status) && p.status === 'running' ? retry(k.id, k.status === 'running' ? t('projects.continue') : t('projects.retry')) : ''}`
+    + `${k.status === 'done' && ['running', 'done', 'integrating', 'integrate-error'].includes(p.status) ? `<button data-mretry="${esc(p.id)}" data-task="${esc(k.id)}" data-again="${esc(k.title)}">${t('projects.runAgain')}</button>` : ''}</li>`;   // retry() reopens a done task: fresh conversation, integration redone
+  // More work on an approved or finished run without a new one (multi.addTask): the task gets the same checks as a plan.json task on the server
+  const add = ['running', 'done', 'integrating', 'integrate-error', 'plan-ready'].includes(p.status) ? `<details class="pj-tasks pj-add" data-add="${esc(p.id)}"${projAddOpen.has(p.id) ? ' open' : ''}><summary>${t('projects.addTask')}</summary><form class="pj-addf" data-madd="${esc(p.id)}">`
+    + `<input name="title" required placeholder="${t('projects.taskTitlePh')}" aria-label="${t('projects.taskTitlePh')}" dir="auto">`
+    + `<label>${t('projects.taskDiscipline')} <select name="discipline">${Object.entries(multiData.disciplines).map(([d, s]) => `<option value="${esc(d)}">${esc(d)} → ${esc(s)}</option>`).join('')}</select></label>`
+    + `<textarea name="brief" rows="4" required placeholder="${t('projects.taskBriefPh')}" aria-label="${t('projects.taskBriefPh')}" dir="auto"></textarea>`
+    + (p.tasks.length ? `<fieldset><legend>${t('projects.taskDeps')}</legend>${p.tasks.map((k) => `<label><input type="checkbox" name="deps" value="${esc(k.id)}"> <bdi>${esc(k.id)}</bdi></label>`).join('')}</fieldset>` : '')
+    + `<input name="check" placeholder="${t('projects.taskCheckPh')}" aria-label="${t('projects.taskCheckPh')}" dir="ltr" spellcheck="false"><div class="racts"><button type="submit" class="primary">${t('projects.addTask')}</button></div></form></details>` : '';
   const links = [p.planConv && `<a href="${cv(p.planConv)}">${t('projects.planConv')}</a>`, p.integrateConv && `<a href="${cv(p.integrateConv)}">${t('projects.integration')}</a>`].filter(Boolean).join(' · ');
   return `<article class="pj-run${ACTIVE(p) ? '' : ' is-done'}"><div class="pj-runhead"><h3 dir="auto">${esc(p.name)}</h3><span class="pj-of">${p.tasks.length ? t('project.complete', { done: num(done), n: num(p.tasks.length) }) : esc(mstatus(p.status))}</span></div>`
     + (p.tasks.length ? `<div class="pj-rail" aria-hidden="true">${p.tasks.map((k) => `<i class="s-${SEG[k.status] || 'queued'}" title="${esc(k.title)}"></i>`).join('')}</div>` : '')
@@ -754,7 +762,7 @@ function pjRun(p) {
     + (cur && ACTIVE(p) ? `<p class="pj-now">${t('project.now', { task: tt(cur) })}</p>` : '')
     + `${p.error ? `<small class="pj-err">${esc(p.error)}</small>` : ''}${p.sendError ? `<small class="pj-err">${esc(p.sendError)}</small>` : ''}${acts ? `<div class="pj-acts">${acts}</div>` : ''}`
     + (ask.length && ACTIVE(p) ? `<div class="pj-tasks pj-need"><ol>${ask.map(task).join('')}</ol></div>` : '')   // a stuck task and its Retry stay in sight, not behind "Show all tasks"
-    + (p.tasks.length ? `<details class="pj-tasks" data-run="${esc(p.id)}"${projOpenRuns.has(p.id) ? ' open' : ''}><summary>${t('project.allTasks')}</summary><ol>${p.tasks.map(task).join('')}</ol></details>` : '') + `</article>`;
+    + (p.tasks.length ? `<details class="pj-tasks" data-run="${esc(p.id)}"${projOpenRuns.has(p.id) ? ' open' : ''}><summary>${t('project.allTasks')}</summary><ol>${p.tasks.map(task).join('')}</ol></details>` : '') + add + `</article>`;
 }
 // ---- project context (#project/<dir>/c/<id>): a conversation opened from its project keeps a project bar on top (back, name, the project's live chats) ----
 let projCtx = null, pctxData = null;
@@ -879,6 +887,7 @@ $('projects').addEventListener('toggle', (e) => {   // a refresh keeps Archived 
   if (e.target.classList?.contains('pj-arch')) projArchOpen = e.target.open;
   else if (e.target.classList?.contains('pj-more')) projMoreOpen = e.target.open;
   else if (e.target.dataset?.run) projOpenRuns[e.target.open ? 'add' : 'delete'](e.target.dataset.run);
+  else if (e.target.dataset?.add) projAddOpen[e.target.open ? 'add' : 'delete'](e.target.dataset.add);
   else if (e.target.dataset?.fin) projFinOpen[e.target.open ? 'add' : 'delete'](e.target.dataset.fin);
   else if (e.target.classList?.contains('po-start')) startOpen = e.target.open;
   else if (e.target.classList?.contains('po-all')) allOpen = e.target.open;
@@ -895,11 +904,17 @@ $('projects').onclick = async (e) => {
   const ap = e.target.closest('[data-mapprove]'), rt = e.target.closest('[data-mretry]'), cp = e.target.closest('[data-mcancelp]');
   if (ap && !confirm(t('projects.confirmApprove'))) return;
   if (cp && !confirm(t('projects.confirmCancel'))) return;
+  if (rt?.dataset.again && !confirm(t('projects.confirmRunAgain', { task: rt.dataset.again }))) return;
   const r = cp ? await api('/api/multi', { action: 'cancel', id: cp.dataset.mcancelp }) : ap ? await api('/api/multi', { action: 'approve', id: ap.dataset.mapprove }) : rt ? await api('/api/multi', { action: 'retry', id: rt.dataset.mretry, task: rt.dataset.task }) : null;
   if (r?.error) alert(r.error); if (r) { document.activeElement?.blur(); await loadMulti(); }   // loadMulti re-renders (showProjects keeps the form's values)
 };
 $('projects').onsubmit = async (e) => {
   e.preventDefault(); const f = e.target, btn = f.querySelector('[type=submit]'); btn.disabled = true;
+  if (f.dataset.madd) {   // Add task on a run's card (f.elements: a field named "title" must not hit the form's own title)
+    const el = f.elements, r = await api('/api/multi', { action: 'add', id: f.dataset.madd, title: el.title.value, discipline: el.discipline.value, brief: el.brief.value, check: el.check.value, deps: [...f.querySelectorAll('[name=deps]:checked')].map((x) => x.value) }).catch((x) => ({ error: String(x) }));
+    btn.disabled = false; if (r.error) return alert(r.error);
+    f.reset(); projAddOpen.delete(f.dataset.madd); document.activeElement?.blur(); return loadMulti();
+  }
   const r = await api('/api/multi', { action: 'create', name: f.name.value, dir: f.dir.value, owner: f.owner.value, brief: f.brief.value }).catch((x) => ({ error: String(x) }));
   btn.disabled = false; if (r.error) return alert(r.error);
   $('mform').reset(); document.activeElement?.blur(); await loadMulti(); openProjects(r.id);

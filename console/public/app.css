@@ -693,6 +693,14 @@ body.projects #projects:has(> .pj) { padding:0; }
 .pj-task small { display:block; color:var(--mute); font-size:12px; line-height:18px; overflow-wrap:anywhere; }
 .pj-task > div > :is(a, span) { overflow-wrap:anywhere; }
 .pj-task button { font-size:12px; padding:2px 10px; }
+/* Add task (app.js pjRun): the same field look as the Start-a-run form (#mform), one column so it fits 390 px */
+.pj-addf { display:flex; flex-direction:column; gap:8px; margin-top:8px; max-width:640px; }
+.pj-addf :is(input:not([type=checkbox]), textarea, select) { width:100%; box-sizing:border-box; padding:6px 10px; border:1px solid var(--line); border-radius:8px; background:var(--panel); color:var(--ink); font:inherit; font-size:13px; }
+.pj-addf :is(input, textarea, select):focus { outline:2px solid var(--accent); outline-offset:-1px; }
+.pj-addf > label, .pj-addf legend { font-size:13px; color:var(--mute); }
+.pj-addf fieldset { display:flex; flex-wrap:wrap; gap:4px 16px; margin:0; padding:0; border:0; font-size:13px; }
+.pj-addf fieldset label { display:inline-flex; align-items:center; gap:6px; min-height:32px; }
+.pj-addf .racts { display:flex; flex-direction:row; } .pj-addf button { min-height:44px; padding:0 14px; }
 .pj-run.is-done .pj-runhead h3 { color:var(--mute); }
 
 /* What's happening: the HANDOFF head as text worth reading */

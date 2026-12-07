@@ -362,9 +362,23 @@ export function createMulti({ state, save, broadcast, deps }) {
       deps.send({ conversationId: p.planConv, text: `[Console: ${f} could not be read (${e.message}), nothing was delivered. Write it again as valid JSON.]` }).catch(() => {});   // the planner already told the user it routed
     }
     try { fs.renameSync(f, path.join(p.dir, '.multi', `route-${now()}.json`)); } catch (e) { deps.log?.(`[multi] ${p.id} route.json move: ${e.message}`); return; }   // never delivered twice
+    const errs = [];   // one message back to the planner for every entry that did nothing, so it does not tell the user it was done
     for (const r of Array.isArray(list) ? list : []) {
+      // {"action":"add","task":{...}} = a new task (as the Add task form); {"action":"redo","task":id,"text"?} = Run again on a done task,
+      // the text rides along with its fresh prompt (t.extra is read by the dispatch that retry's tick starts, so it goes in first).
+      if (r?.action === 'add' || r?.action === 'redo') {
+        try {
+          if (r.action === 'add') addTask(p.id, r.task && typeof r.task === 'object' ? r.task : {});
+          else {
+            const t = p.tasks.find((x) => x.id === r.task); if (!t) throw new Error('unknown task'); if (t.status !== 'done') throw new Error('task is ' + t.status + ', only a done task is redone');
+            const text = String(r.text || '').trim(), had = t.extra; if (text) (t.extra ||= []).push(text);
+            try { retry(p.id, t.id); } catch (e) { t.extra = had; throw e; }
+          }
+        } catch (e) { errs.push(`${r.action} ${JSON.stringify(r.task).slice(0, 80)}: ${e.message}`); }
+        continue;
+      }
       const t = p.tasks.find((x) => x.id === r?.task), text = String(r?.text || '').trim();
-      if (!t || !text) { deps.log?.(`[multi] ${p.id} route: skipped ${JSON.stringify(r).slice(0, 120)} (unknown task or no text)`); continue; }
+      if (!t || !text) { deps.log?.(`[multi] ${p.id} route: skipped ${JSON.stringify(r).slice(0, 120)} (unknown task or no text)`); errs.push(`${JSON.stringify(r).slice(0, 80)}: unknown task or no text`); continue; }
       // Straight into the conversation only when it is finished or simply working; otherwise (not started, waiting for a dispatch, a fix,
       // its owners, or the user) it rides along with the next prompt the console sends that task anyway.
       if (!t.conv || !(t.status === 'done' || (t.status === 'running' && !t.waitFix))) { (t.extra ||= []).push(text); continue; }
@@ -374,13 +388,16 @@ export function createMulti({ state, save, broadcast, deps }) {
         .catch((e) => { t.routed = undefined; deps.log?.(`[multi] ${p.id}/${t.id} route send failed: ${e.message}`); });
     }
     persist(p);
+    if (errs.length) { deps.log?.(`[multi] ${p.id} route: ${errs.join(' | ')}`); deps.send({ conversationId: p.planConv, text: `[Console: these entries of ${f} were NOT carried out:\n${errs.map((x) => '- ' + x).join('\n')}\nFix them in a new route.json, or tell the user.]` }).catch(() => {}); }
   }
   // The note the console adds to the user's message in the plan conversation of an approved project (server.mjs send): how to route it.
   function routeNote(c) {
     const p = c.multi?.task === 'plan' && state.multi[c.multi.pid];
     if (!p || ['planning', 'plan-error', 'plan-ready', 'cancelled'].includes(p.status)) return '';
     return `\n\n[Console note, not written by the user: project "${p.name}" is ${p.status}. Tasks: ${p.tasks.map((t) => `${t.id} (${t.title}) -> ${t.seat}, ${t.status}`).join('; ')}.
-If this message asks for changes to the work, do NOT build anything yourself: write ${path.join(p.dir, '.multi', 'route.json')} = [{"task":"<task id>","text":"<a self-contained instruction for that task's seat>"}], one entry per task that must act (the user's decisions also go into docs/DECISIONS.md). When your turn ends the console delivers each entry into that task's own conversation. Then tell the user in one short line which task got what. A question only: just answer.]`;
+If this message asks for changes to the work, do NOT build anything yourself: write ${path.join(p.dir, '.multi', 'route.json')} = [{"task":"<task id>","text":"<a self-contained instruction for that task's seat>"}], one entry per task that must act (the user's decisions also go into docs/DECISIONS.md). When your turn ends the console delivers each entry into that task's own conversation.
+New work no task covers: an entry {"action":"add","task":{"title":"...","discipline":"<${Object.keys(deps.map).join('|')}>","brief":"<self-contained, as in plan.json>","deps":["<task ids>"],"check":"<optional shell command>"}}. A done task that must be redone from scratch: {"action":"redo","task":"<task id>","text":"<optional extra instructions>"}. Either reopens a finished project and its integration runs again.
+Then tell the user in one short line which task got what. A question only: just answer.]`;
   }
 
   // An owner task finished its turn on a gate's findings: its changes were asked for (no changed-after-PASS warning); when the last owner
@@ -474,14 +491,45 @@ If this message asks for changes to the work, do NOT build anything yourself: wr
     return p;
   }
 
+  // A new task on an approved (or ready) plan (more work on a finished project without a new run). validatePlan over the
+  // whole list = the same id/discipline/brief/deps/cycle rules and task shape as plan.json; a finished project runs again, integration included.
+  function addTask(id, raw = {}) {
+    const p = state.multi[id]; if (!p) throw new Error('unknown project');
+    if (!['running', 'done', 'integrating', 'integrate-error', 'plan-ready'].includes(p.status)) throw new Error('tasks cannot be added now (' + p.status + ')');
+    let tid = String(raw.id || '').trim();
+    if (!tid) {   // derived from the title; a title with no latin letters gives "task"; -2, -3... only for a derived id (a given duplicate is an error)
+      const base = String(raw.title || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 34).replace(/-+$/, '') || 'task';
+      tid = base; for (let i = 2; p.tasks.some((x) => x.id === tid); i++) tid = `${base}-${i}`;
+    }
+    const entry = { id: tid, title: raw.title, discipline: raw.discipline, brief: raw.brief, deps: Array.isArray(raw.deps) ? raw.deps : [], ...(raw.check ? { check: raw.check } : {}) };
+    const t = validatePlan([...p.tasks, entry], deps.map, deps.models?.() || {}).at(-1);
+    // plan.json is what approve() reads (plan-ready) and the record of the plan; elsewhere a write failure only costs the record
+    const pf = path.join(p.dir, '.multi', 'plan.json');
+    try { const j = JSON.parse(fs.readFileSync(pf, 'utf8')); (Array.isArray(j) ? j : j.tasks).push(entry); fs.writeFileSync(pf, JSON.stringify(j, null, 2) + '\n'); }
+    catch (e) { if (p.status === 'plan-ready') throw new Error('plan.json: ' + e.message); deps.log?.(`[multi] ${p.id} add ${tid}: plan.json not updated: ${e.message}`); }
+    p.tasks.push(t);
+    if (['done', 'integrating', 'integrate-error'].includes(p.status)) { p.status = 'running'; p.integrateSent = false; p.integrateConv = null; }   // as retry() reopening a done task: the integration is redone after it
+    deps.log?.(`[multi] ${p.id} task added: ${tid} (${t.discipline})`);
+    persist(p); tick();
+    return p;
+  }
+
   // Retry: an errored/stuck task goes back to pending (its own conversation, its own seat); a failed plan or integration is asked again.
   function retry(id, taskId) {
     const p = state.multi[id]; if (!p) throw new Error('unknown project');
     if (!taskId || taskId === 'plan') { if (p.status !== 'plan-error') throw new Error('the plan has not failed'); p.status = 'planning'; p.planSent = false; }
     else if (taskId === 'integrate') { if (p.status !== 'integrate-error') throw new Error('the integration has not failed'); p.status = 'integrating'; p.integrateSent = false; }
     else {
-      if (p.status !== 'running') throw new Error('the project is not running (' + p.status + ')');
       const t = p.tasks.find((x) => x.id === taskId); if (!t) throw new Error('unknown task');
+      if (p.status !== 'running' && !(t.status === 'done' && ['done', 'integrating', 'integrate-error'].includes(p.status))) throw new Error('the project is not running (' + p.status + ')');
+      // Reopen a finished task (Run again): its out file is kept as <id>.prev-<time>.md and the task goes back to its own seat in a fresh conversation.
+      if (t.status === 'done') {
+        if (fs.existsSync(outFile(p, t.id))) fs.renameSync(outFile(p, t.id), outFile(p, `${t.id}.prev-${now()}`));
+        if (t.conv) (t.prevConvs ||= []).push(t.conv);
+        t.conv = null; t.status = 'pending'; t.error = undefined; t.fixFor = undefined; t.routed = undefined; t.attempts = 0; t.reviewTries = 0; t.fix = undefined; t.reviewConv = null;
+        if (p.status === 'done' || p.status === 'integrating' || p.status === 'integrate-error') { p.status = 'running'; p.integrateSent = false; p.integrateConv = null; }
+        persist(p); tick(); return p;
+      }
       // A reviewer that never settles (its host was lost, its conversation deleted or not reattached) would hold 'review' forever:
       // Retry sends a fresh reviewer. Not a fix round. 'verifying' with no check running (lost by a crash) just runs its check again.
       // ...but only when that reviewer is gone or stopped: Retry while it still works would start duplicate reviewers.
@@ -510,5 +558,5 @@ If this message asks for changes to the work, do NOT build anything yourself: wr
   }
 
   const view = () => Object.values(state.multi).sort((a, b) => b.createdAt - a.createdAt).map(({ brief, ...p }) => ({ ...p, tasks: p.tasks.map(({ brief: _, fix: _f, ...t }) => ({ ...t, unknownActions: deps.unknownCount?.([t.conv, ...(t.prevConvs || [])]) || 0 })) }));
-  return { create, approve, retry, cancel, settled, tick, view, routeNote, find: (short) => Object.values(state.multi).find((p) => p.id.startsWith(short)) };
+  return { create, approve, addTask, retry, cancel, settled, tick, view, routeNote, find: (short) => Object.values(state.multi).find((p) => p.id.startsWith(short)) };
 }

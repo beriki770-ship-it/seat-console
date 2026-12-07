@@ -358,16 +358,67 @@ assert.ok(!m.view()[0].brief && !m.view()[0].tasks.some((t) => t.brief), 'view s
     const [a, b] = qp.tasks; assert.match(P.m.routeNote(planC), /route\.json/); assert.match(P.m.routeNote(planC), /a \(.*-> info, running/);
     const rf = path.join(qp.dir, '.multi', 'route.json'), s0 = P.sends.length;
     fs.writeFileSync(rf, JSON.stringify([{ task: 'a', text: 'make it blue' }, { task: 'b', text: 'use red' }, { task: 'zz', text: 'x' }]));
-    P.m.settled(planC, {}); await until(() => P.sends.length === s0 + 1, 'routed to a');
-    assert.equal(P.sends.at(-1).conversationId, a.conv); assert.match(P.sends.at(-1).text, /make it blue/);
+    P.m.settled(planC, {}); await until(() => P.sends.length === s0 + 2, 'routed to a');
+    assert.equal(P.sends.at(-2).conversationId, a.conv); assert.match(P.sends.at(-2).text, /make it blue/);
+    assert.equal(P.sends.at(-1).conversationId, qp.planConv); assert.match(P.sends.at(-1).text, /NOT carried out[\s\S]*zz/, 'the planner hears what was not delivered');
     assert.deepEqual(b.extra, ['use red']); assert.ok(!fs.existsSync(rf), 'route.json is moved aside');
     assert.ok(P.logs.some((l) => /skipped .*zz/.test(l)), 'unknown task logged');
-    P.m.settled(planC, {}); assert.equal(P.sends.length, s0 + 1, 'not delivered twice');
+    P.m.settled(planC, {}); assert.equal(P.sends.length, s0 + 2, 'not delivered twice');
     out(qp, 'a'); P.m.settled(convs3[a.conv], {}); await until(() => a.reviewConv, 'a reviewer'); verdict(qp, a, { verdict: 'PASS', reasons: [] }); P.m.settled(convs3[a.reviewConv], {});
     await until(() => b.conv, 'b starts'); assert.match(P.sends.at(-1).text, /The user added later[\s\S]*use red/); assert.ok(!b.extra);
     a.status = 'needs-you'; const s1 = P.sends.length; fs.writeFileSync(rf, JSON.stringify([{ task: 'a', text: 'later' }])); P.m.settled(planC, {});
     assert.equal(P.sends.length, s1, 'a task waiting for the user is not written to directly'); assert.deepEqual(a.extra, ['later'], 'it gets the text with its next prompt');
     P.m.cancel(qp.id); fs.writeFileSync(rf, JSON.stringify([{ task: 'b', text: 'x' }])); P.m.settled(planC, {}); assert.ok(fs.existsSync(rf), 'a cancelled project routes nothing'); }
+
+  // a task added to a ready/running/done project (done -> running, the integration runs again), Run again on a done task
+  // (retry's reopen branch), and the planner doing both by itself in route.json ({action:'add'} / {action:'redo', text}); bad entries go back to it
+  { const N = mk({}, vmap, 'n'), pass = async (q, t) => { out(q, t.id); N.m.settled(convs3[t.conv], {}); await until(() => t.reviewConv, t.id + ' reviewer'); verdict(q, t, { verdict: 'PASS', reasons: [] }); N.m.settled(convs3[t.reviewConv], {}); await until(() => t.status === 'done', t.id + ' done'); };
+    const finish = async (q) => { await until(() => q.status === 'integrating' && q.integrateConv && q.integrateSent, 'integration sent'); fs.writeFileSync(path.join(q.dir, '.multi', 'out', '_integration.md'), 'ok'); N.m.settled(convs3[q.integrateConv], {}); assert.equal(q.status, 'done'); };
+    const qn = N.m.create({ name: 'Add More', brief: 'b' }); await N.m.tick();
+    assert.throws(() => N.m.addTask(qn.id, { title: 'x', discipline: 'copy', brief: 'x' }), /cannot be added now \(planning\)/);
+    const pf = path.join(qn.dir, '.multi', 'plan.json'); fs.writeFileSync(pf, JSON.stringify({ tasks: [{ id: 'a', discipline: 'copy', brief: 'x' }] }));
+    N.m.settled(convs3[qn.planConv], {}); assert.equal(qn.status, 'plan-ready');
+    N.m.addTask(qn.id, { title: 'Second Part!', discipline: 'backend', brief: 'y', deps: ['a'] });   // plan-ready: into plan.json, so approve keeps it
+    assert.deepEqual(JSON.parse(fs.readFileSync(pf, 'utf8')).tasks.map((t) => t.id), ['a', 'second-part']);
+    N.m.approve(qn.id); await N.m.tick(); assert.deepEqual(qn.tasks.map((t) => t.id), ['a', 'second-part'], 'approve kept the added task');
+    const [a, b] = qn.tasks; assert.equal(b.seat, 'dev'); assert.equal(b.status, 'pending'); assert.ok(!b.conv, 'waits for its dep');
+    assert.throws(() => N.m.addTask(qn.id, { title: 'x', discipline: 'sales', brief: 'x' }), /unknown discipline/);
+    assert.throws(() => N.m.addTask(qn.id, { id: 'a', title: 'x', discipline: 'copy', brief: 'x' }), /duplicate task id a/);
+    assert.throws(() => N.m.addTask(qn.id, { title: 'x', discipline: 'copy', brief: 'x', deps: ['nope'] }), /unknown dependency nope/);
+    assert.throws(() => N.m.addTask(qn.id, { title: 'x', discipline: 'copy', brief: ' ' }), /empty brief/);
+    assert.equal(qn.tasks.length, 2, 'a rejected task is not added');
+    const c = N.m.addTask(qn.id, { title: 'Second Part', discipline: 'copy', brief: 'z', check: 'true' }).tasks.at(-1);   // running: starts at once, derived id made unique
+    assert.equal(c.id, 'second-part-2'); assert.equal(c.check, 'true'); await until(() => c.conv, 'added task starts'); assert.equal(c.status, 'running'); assert.equal(convs3[c.conv].seat, 'info');
+    await pass(qn, a); await until(() => b.conv, 'b starts'); await pass(qn, b); await pass(qn, c); await finish(qn);
+    const integ = () => N.sends.filter((x) => /INTEGRATION/.test(x.text)).length, i0 = integ(), ic0 = qn.integrateConv;
+    // done project + add: running again, the integration is redone in a new conversation after the new task passes
+    const d = N.m.addTask(qn.id, { title: 'Extra', discipline: 'backend', brief: 'more' }).tasks.at(-1);
+    assert.equal(qn.status, 'running'); assert.equal(qn.integrateSent, false); assert.equal(qn.integrateConv, null);
+    await until(() => d.conv, 'extra starts'); await pass(qn, d); await finish(qn);
+    assert.equal(integ(), i0 + 1, 'integration ran again'); assert.notEqual(qn.integrateConv, ic0);
+    // Run again (the UI button = retry on a done task): out file kept aside, fresh conversation on the same seat, project and integration reopen
+    const a1 = a.conv; N.m.retry(qn.id, 'a'); assert.equal(qn.status, 'running'); assert.equal(qn.integrateConv, null);
+    await until(() => a.conv && a.conv !== a1, 'a in a fresh conversation'); assert.equal(a.status, 'running'); assert.ok(a.prevConvs.includes(a1));
+    assert.ok(fs.readdirSync(path.join(qn.dir, '.multi', 'out')).some((x) => /^a\.prev-\d+\.md$/.test(x)), 'old note kept aside'); assert.match(N.sends.at(-1).text, /YOUR TASK: a:/);
+    await pass(qn, a); await finish(qn);
+    // the planner does it: routeNote is given for a DONE project and names both actions; add + redo with text + plain text; bad entries reported
+    const planC = convs3[qn.planConv]; planC.multi = { pid: qn.id, task: 'plan' };
+    assert.match(N.m.routeNote(planC), /is done/); assert.match(N.m.routeNote(planC), /"action":"add"/); assert.match(N.m.routeNote(planC), /"action":"redo"/);
+    const s0 = N.sends.length, b1 = b.conv;
+    fs.writeFileSync(path.join(qn.dir, '.multi', 'route.json'), JSON.stringify([
+      { action: 'add', task: { title: 'Route Added', discipline: 'copy', brief: 'r', deps: ['a'] } }, { action: 'redo', task: 'second-part', text: 'make it louder' },
+      { action: 'redo', task: 'zz' }, { action: 'add', task: { title: 'bad', discipline: 'sales', brief: 'x' } }, { task: 'a', text: 'hello a' }]));
+    N.m.settled(planC, {}); assert.equal(qn.status, 'running');
+    const ra = qn.tasks.find((t) => t.id === 'route-added'); assert.ok(ra, 'route add created the task'); assert.deepEqual(ra.deps, ['a']);
+    await until(() => ra.conv && b.conv && b.conv !== b1, 'added + redone tasks start');
+    const toB = N.sends.slice(s0).find((x) => x.text.includes('YOUR TASK: second-part:')); assert.ok(toB && !toB.conversationId, 'redo = fresh conversation');
+    assert.match(toB.text, /The user added later[\s\S]*make it louder/, 'redo text rides along'); assert.ok(!b.extra);
+    assert.ok(N.sends.slice(s0).some((x) => x.conversationId === a.conv && /hello a/.test(x.text)), 'plain {task,text} still delivered');
+    const back = N.sends.slice(s0).find((x) => x.conversationId === qn.planConv); assert.ok(back, 'errors go back to the planner');
+    assert.match(back.text, /redo "zz": unknown task/); assert.match(back.text, /unknown discipline "sales"/); assert.ok(!qn.tasks.some((t) => t.id === 'bad'));
+    fs.writeFileSync(path.join(qn.dir, '.multi', 'route.json'), JSON.stringify([{ action: 'redo', task: 'route-added' }])); const s1 = N.sends.length; N.m.settled(planC, {});
+    assert.match(N.sends.at(-1).text, /task is running, only a done task is redone/); assert.equal(N.sends.length, s1 + 1);
+    N.m.cancel(qn.id); }
 
   // a reviewer that never settles (host lost): Retry on 'review' sends a fresh reviewer, no fix round; the replaced reviewer's late verdict does not count
   const E = mk({}, vmap, 'z');
