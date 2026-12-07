@@ -43,6 +43,7 @@
   "side.showFewer": "表示を減らす",
   "side.showMore": "さらに {n} 件表示",
   "side.showArchived": "アーカイブ済みを表示（{n}）",
+  "side.bgConvs": "{project}: バックグラウンドの会話 ({n})",
   "side.hideArchived": "アーカイブ済みを隠す（{n}）",
   "side.all": "すべて",
   "side.details": "{seat} の詳細",

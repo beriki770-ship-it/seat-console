@@ -362,6 +362,8 @@ button:disabled, select:disabled { opacity:.55; cursor:default; }
 .cmenu button { font-size:12px; padding:4px 10px; }
 .cmenu .danger { color:var(--warn); border-color:var(--warn); }
 .archtoggle { margin:4px 0 0; margin-inline-start:14px; padding:2px 8px; font-size:12px; border:0; background:none; color:var(--mute); }
+.archtoggle[data-bgtoggle] { display:block; max-width:calc(100% - 22px); text-align:start; }
+.archtoggle[data-bgtoggle] .bgn { display:inline-block; max-width:110px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; vertical-align:bottom; }   /* one line per project: names carry URLs, the count must stay visible; full name in the title */
 .meter { display:flex; align-items:center; gap:6px; margin-top:2px; flex-wrap:wrap; row-gap:0; }
 .meter .bar { display:inline-block; width:56px; height:5px; border-radius:3px; background:var(--line); overflow:hidden; flex-shrink:0; }
 .meter .bar i { display:block; height:100%; background:var(--run); }

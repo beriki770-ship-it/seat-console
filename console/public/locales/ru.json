@@ -43,6 +43,7 @@
   "side.showFewer": "Показать меньше",
   "side.showMore": "Показать ещё {n}",
   "side.showArchived": "Показать архив ({n})",
+  "side.bgConvs": "{project}: фоновые чаты ({n})",
   "side.hideArchived": "Скрыть архив ({n})",
   "side.all": "Все",
   "side.details": "Подробно: {seat}",

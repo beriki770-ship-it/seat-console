@@ -43,6 +43,7 @@
   "side.showFewer": "收起",
   "side.showMore": "再显示 {n} 个",
   "side.showArchived": "显示已归档（{n}）",
+  "side.bgConvs": "{project}: 后台对话 ({n})",
   "side.hideArchived": "隐藏已归档（{n}）",
   "side.all": "全部",
   "side.details": "{seat} 详情",

@@ -328,6 +328,7 @@ const showArch = (() => { try { return JSON.parse(localStorage.getItem('showArch
 // not an action with an unknown outcome: that is the agent's to check). Starred chats no longer stay out: "All" is meant to be the seat rows only. Kept per browser.
 // Folded is the default ("All"): a seat is open only once the user unfolds it or opens one of its conversations. New key, so the new default applies once.
 // fold[name]: undefined = never touched (folded, auto-unfolds when one of its chats is opened), true = folded by the user (stays folded), false = open.
+const showBg = {};   // seat|project: its background conversations are listed under the line
 const showMore = {};   // per seat: list every live conversation, not only the newest 12
 const fold = (() => { try { return JSON.parse(localStorage.getItem('seatFold') || '{}'); } catch { return {}; } })();
 const saveFold = () => { try { localStorage.setItem('seatFold', JSON.stringify(fold)); } catch {} };
@@ -343,7 +344,7 @@ const convRow = (c, seat) => `<div class="convrow ${c.archived ? 'archived' : ''
 
 // A non-Claude seat gets a neutral letter mark and its provider's name on the row (no logos); a remote group a dashed avatar.
 const PROV = { codex: { mark: 'G', name: 'GPT · Codex' }, agy: { mark: 'A', name: 'Antigravity' } };
-const needN = (s) => s.conversations.filter((c) => !c.archived && (c.pending || c.needsAnswer)).length;
+const needN = (s) => s.conversations.filter((c) => !c.archived && (c.pending || (c.needsAnswer && !c.bgOf))).length;   // a background project conversation's question goes to its planner; a permission still waits on the user
 const fiveH = (s) => { const w = s.usage?.windows?.five_hour; return !w ? null : w.resetsAt * 1000 <= Date.now() ? 0 : w.utilization; };
 const initials = (name) => name.replace(/^remote: /, '').replace(/[^\p{L}\p{N}]/gu, '').slice(0, 2);
 // The two micro meters on a seat row: only the windows the account really reports (Antigravity reports none, so it shows none).
@@ -376,7 +377,7 @@ function showRail() {
 }
 // "N need you" in the panel header opens this list: every conversation, on any seat, that waits on the user, newest first. A row opens it (normal view).
 // Unconfirmed actions are NOT on it: they are the agent's to check (its next message carries them, journal.mjs withUnknown); the row still shows them
-const needList = () => allConvs().filter((c) => !c.archived && (c.pending || c.needsAnswer || c.quotaWait)).sort((a, b) => b.updatedAt - a.updatedAt);
+const needList = () => allConvs().filter((c) => !c.archived && (c.pending || (!c.bgOf && (c.needsAnswer || c.quotaWait)))).sort((a, b) => b.updatedAt - a.updatedAt);
 function showNeedPop() {
   const html = `<h2>${t('side.needList')}</h2>` + needList().map((c) => {
     const s = seats.find((x) => x.name === c.seat), why = [c.pending && t('project.needPerms'), c.needsAnswer && t('project.needAnswer'), c.quotaWait && t('project.needQuota'), c.unknownActions && t('conv.unknownActions', { n: num(c.unknownActions) })].filter(Boolean).join(' · ');
@@ -394,8 +395,10 @@ const CHEV = '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="m3.5 2 3 3-3 
 function showSeats() {
   showQuota(); menuMark(); showRail();
   $('seats').innerHTML = seats.map((s) => {
-    const live = s.conversations.filter((c) => !c.archived), arch = s.conversations.filter((c) => c.archived), f = folded(s.name), d = det.has(s.name), p = PROV[s.agent];
-    const shown = f ? s.conversations.filter((c) => c.id === cur.id || (!c.archived && (c.pending || c.needsAnswer))) : (showMore[s.name] ? live : live.slice(0, 12)), more = f ? 0 : live.length - shown.filter((c) => !c.archived).length;   // the open conversation stays even when archived
+    // a project's task/reviewer/integration conversations (bgOf) leave the list; one line per project opens them (the open one stays)
+    const fg = s.conversations.filter((c) => !c.bgOf || c.archived || c.id === cur.id), bgs = s.conversations.filter((c) => !fg.includes(c));
+    const live = fg.filter((c) => !c.archived), arch = fg.filter((c) => c.archived), f = folded(s.name), d = det.has(s.name), p = PROV[s.agent];
+    const shown = f ? fg.filter((c) => c.id === cur.id || (!c.archived && (c.pending || (c.needsAnswer && !c.bgOf)))) : (showMore[s.name] ? live : live.slice(0, 12)), more = f ? 0 : live.length - shown.filter((c) => !c.archived).length;   // the open conversation stays even when archived
     const w = live.filter((c) => c.status === 'working' || c.status === 'waiting').length, n = needN(s);
     return `<section class="seatbox ${f ? 'folded' : ''} ${d && !f ? 'det' : ''} ${hlSeat === s.name ? 'hl' : ''}" data-seat="${esc(s.name)}"><div class="seathead ${s.name === cur.seat && !cur.id ? 'on' : ''}" data-guide="seat">`
       + `<button type="button" class="chev" data-det="${esc(s.name)}" aria-expanded="${!f}" aria-label="${esc(t('side.details', { seat: s.name }))}">${CHEV}</button>`
@@ -405,6 +408,8 @@ function showSeats() {
       + (s.remote && !s.control ? '<span></span>' : `<button type="button" class="newb" data-guide="new" data-new="${esc(s.name)}" title="${t('side.newConversation')}" aria-label="${t('side.newConversation')}">${PLUS}</button>`) + '</div>'
       + (d && !f ? `<div class="sdet"><small dir="ltr">${esc(s.email)}</small><small class="role" dir="auto">${esc(s.role)}</small>${meter(s.usage)}${resetsBox(s)}</div>` : '')
       + shown.map((c) => convRow(c, s.name)).join('')
+      + (f ? '' : [...new Set(bgs.map((c) => c.bgOf))].map((pid) => { const l = bgs.filter((c) => c.bgOf === pid), k = s.name + '|' + pid;
+        return `<button class="archtoggle" data-bgtoggle="${esc(k)}" aria-expanded="${!!showBg[k]}" title="${esc(l[0].bgName)}" dir="auto">${t('side.bgConvs', { project: `<bdi class="bgn">${esc(l[0].bgName)}</bdi>`, n: num(l.length) })}</button>` + (showBg[k] ? l.map((c) => convRow(c, s.name)).join('') : ''); }).join(''))
       + (more > 0 || (!f && showMore[s.name] && live.length > 12) ? `<button class="archtoggle" data-showmore="${esc(s.name)}">${showMore[s.name] ? t('side.showFewer') : t('side.showMore', { n: num(more) })}</button>` : '')
       + (!f && arch.length ? `<button class="archtoggle" data-archtoggle="${s.name}">${t(showArch[s.name] ? 'side.hideArchived' : 'side.showArchived', { n: num(arch.length) })}</button>` : '')
       + (!f && showArch[s.name] ? arch.map((c) => convRow(c, s.name)).join('') : '') + '</section>';
@@ -943,6 +948,7 @@ $('seats').onclick = async (e) => {
   // chevron: open the seat with its details / fold it; name: open the seat / fold it. Folding always closes the details, and the user's fold sticks (fold true).
   const dt = e.target.closest('[data-det]'), fo = !dt && e.target.closest('[data-fold]');
   if (dt || fo) { const n = (dt || fo).dataset[dt ? 'det' : 'fold']; if (folded(n)) { fold[n] = false; if (dt) det.add(n); } else { fold[n] = true; det.delete(n); } saveFold(); return showSeats(); }
+  const bt = e.target.closest('[data-bgtoggle]'); if (bt) { showBg[bt.dataset.bgtoggle] = !showBg[bt.dataset.bgtoggle]; return showSeats(); }
   const sm = e.target.closest('[data-showmore]'); if (sm) { showMore[sm.dataset.showmore] = !showMore[sm.dataset.showmore]; return showSeats(); }
   const at = e.target.closest('[data-archtoggle]'); if (at) { showArch[at.dataset.archtoggle] = !showArch[at.dataset.archtoggle]; try { localStorage.setItem('showArch', JSON.stringify(showArch)); } catch {} return showSeats(); }
   const rn = e.target.closest('[data-rename]'); if (rn) { menuFor = null; if (rn.dataset.rename !== cur.id) await pick(rn.dataset.seat, rn.dataset.rename); else showSeats(); return startRename(); }

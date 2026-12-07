@@ -4,7 +4,7 @@
 // <project>/.multi/out/<task>.md (written by each seat when its task is done).
 // Verify loop (2026-12-03): an out file makes the task 'verifying', not done: its plan "check" command runs (step A), then a reviewer in a
 // NEW conversation on the 'review' discipline's seat writes .multi/review/<task>.<key>.json (step B). Only PASS = 'done' (dependents and the
-// integration wait for done). FAIL -> the reasons go into the task's own conversation (MAX_FIXES rounds), then 'needs-you' + a task on the user's board.
+// integration wait for done). FAIL -> the reasons go into the task's own conversation (MAX_FIXES rounds), then 'needs-you' + a message to the planner (isBg).
 // HARD RULE (each seat is its own account with its own usage limit): the seat of a task is disciplines[task.discipline], nothing else. A seat at its usage limit makes its tasks WAIT
 // for the reset; there is no code path that picks another seat. test-multi.mjs proves it.
 import fs from 'node:fs';
@@ -199,8 +199,17 @@ function runCheck(cmd, cwd, env, pidFile) {
   });
 }
 
+// A project's task/reviewer/integration conversation (everything but its plan conversation) runs in the BACKGROUND: hidden from the seat lists,
+// no per-conversation alerts; the engine's events go to the planner. Only once the project has a plan conversation: without one the old
+// alerts stay (nobody else would hear them).
+export const isBg = (c, projects) => !!c?.multi && c.multi.task !== 'plan' && !!projects?.[c.multi.pid]?.planConv;
+// Planner updates: a blocking event (the user or the planner must act) waits BLOCK_MS to merge a burst; routine ones (PASS, a fix round)
+// wait up to ROUTINE_MS or ride along with the next blocking one. COST: every flush is one planner turn; batching is why routine events wait.
+export const BLOCK_MS = 60e3, ROUTINE_MS = 15 * 60e3;
+const RETRY_MS = 5 * 60e3;   // the plan conversation could not take the message (phone offline, a send error): try again after this
+
 // deps: { send({seat, conversationId, cwd, text, title}) -> conversation, windows(seat), map, owner, seats, root, notify(project, kind), log, now(),
-//         ctxPct(convId) -> % of its context window or null, freshAtPct() -> threshold (0 = never), todo(what) (the user's board), checkEnv() (the clean env the seats get) }
+//         ctxPct(convId) -> % of its context window or null, freshAtPct() -> threshold (0 = never), todo(what) (the user's board), working(convId) -> a turn is running, checkEnv() (the clean env the seats get) }
 export function createMulti({ state, save, broadcast, deps }) {
   state.multi ||= {};
   const now = () => (deps.now ? deps.now() : Date.now());
@@ -261,12 +270,13 @@ export function createMulti({ state, save, broadcast, deps }) {
   }
   async function pass() {
     for (const p of Object.values(state.multi)) {
+      flushEvents(p).catch((e) => deps.log?.(`[multi] ${p.id} events: ${e.message}`));   // not awaited: a pass must not wait on the planner
       if (p.status === 'cancelled') continue;
       if (p.status === 'planning' && !p.planSent) {
         await dispatch(p, 'plan', p.owner, p.planConv ? planFixPrompt(p.error) : planPrompt(p, deps.map, deps.models?.() || {}), p.planConv, `[${p.name}] plan`, (c) => { p.planConv = c.id; p.planSent = true; });
       } else if (p.status === 'running') {
         const done = new Set(p.tasks.filter((t) => t.status === 'done').map((t) => t.id));
-        if (done.size === p.tasks.length) { p.status = 'integrating'; p.integrateSent = false; persist(p); deps.notify?.(p, 'integrating'); }
+        if (done.size === p.tasks.length) { p.status = 'integrating'; p.integrateSent = false; persist(p); alert(p, false, 'every task passed, the integration starts', { notify: 'integrating' }); }
         for (const t of p.tasks) {
           if (t.status === 'verifying') {   // no check: straight to the reviewer in this same pass (a tick() from inside pass() would start a second pass)
             if (t.check) { startCheck(p, t); continue; }
@@ -299,11 +309,11 @@ export function createMulti({ state, save, broadcast, deps }) {
   }
 
   // A conversation of a project settled (its turn and its background work are over) or ended on an error.
-  function settled(c, { error = null, needsAnswer = false, turnAt = 0 } = {}) {
+  function settled(c, { error = null, needsAnswer = false, turnAt = 0, text = '' } = {}) {
     const p = c.multi && state.multi[c.multi.pid]; if (!p) return;
     const key = c.multi.task;
     if (key === 'plan') {
-      if (p.status !== 'planning' && p.status !== 'plan-error') return routeFromPlanner(p);   // the user wrote in the plan conversation of an approved project
+      if (p.status !== 'planning' && p.status !== 'plan-error') { routeFromPlanner(p); flushEvents(p).catch((e) => deps.log?.(`[multi] ${p.id} events: ${e.message}`)); return; }   // the user wrote in the plan conversation of an approved project; queued updates go out once the planner's turn is over
       if (error) { p.status = 'plan-error'; p.error = error; return persist(p); }
       try {
         p.tasks = validatePlan(JSON.parse(fs.readFileSync(path.join(p.dir, '.multi', 'plan.json'), 'utf8')), deps.map, deps.models?.() || {});
@@ -315,14 +325,14 @@ export function createMulti({ state, save, broadcast, deps }) {
       if (p.status !== 'integrating' && p.status !== 'integrate-error') return;
       const ok = !error && fs.existsSync(outFile(p, '_integration'));
       p.status = ok ? 'done' : 'integrate-error'; p.error = ok ? undefined : error || (needsAnswer ? 'the owner asked a question: answer it in the integration conversation' : 'no .multi/out/_integration.md');
-      persist(p); deps.notify?.(p, p.status);
+      persist(p); alert(p, true, ok ? 'project DONE: the integration wrote .multi/out/_integration.md' : 'the integration FAILED: ' + p.error, { notify: p.status });
       return;
     }
     if (key.startsWith('review:')) {   // a reviewer finished: its verdict file decides; none (or unreadable) = FAIL
       const t = p.tasks.find((x) => x.id === key.slice(7));
       if (!t || t.status !== 'review' || t.reviewConv !== c.id) return;   // an old reviewer's late settle does not count
       let v = null; try { v = JSON.parse(fs.readFileSync(reviewFile(p.dir, t.id, t.reviewKey), 'utf8')); } catch { /* no or broken verdict file: FAIL below */ }
-      if (String(v?.verdict ?? '').trim().toUpperCase() === 'PASS') { t.status = 'done'; t.doneAt = Date.now(); t.error = undefined; t.reviewTries = 0; persist(p); tick(); return; }
+      if (String(v?.verdict ?? '').trim().toUpperCase() === 'PASS') { t.status = 'done'; t.doneAt = Date.now(); t.error = undefined; t.reviewTries = 0; persist(p); alert(p, false, `${t.id} (${t.title}) PASSED its review: done`); tick(); return; }
       // The reviewer could not run (API error, 529, quota give-up) or asked a question: no judgement on the work, so no fix round and nothing
       // to the author. A new reviewer runs next pass; after MAX_REVIEW_TRIES such reviewers the task goes to the user. A clean turn without a verdict = FAIL below.
       if (!v && (error || needsAnswer)) {
@@ -331,7 +341,8 @@ export function createMulti({ state, save, broadcast, deps }) {
         if ((t.reviewTries || 0) >= MAX_REVIEW_TRIES) {
           t.status = 'needs-you'; t.error = ('reviewer could not run: ' + why).slice(0, 1500); persist(p);
           deps.log?.(`[multi] ${p.id}/${t.id} reviewer could not run ${MAX_REVIEW_TRIES + 1} times -> needs-you`);
-          t.beriTodo = deps.todo?.(`🧩 Project ${p.name}: task ${t.id} (${t.title}) stopped, its reviewer could not run ${MAX_REVIEW_TRIES + 1} times. Why: ${why.replace(/\s+/g, ' ').slice(0, 300)}. Where to look: ${path.join(p.dir, '.multi', 'out', t.id + '.md')}`); persist(p);   // keeps beriTodo so Retry can close it
+          alert(p, true, `${t.id} (${t.title}) is STOPPED (needs-you): its reviewer could not run ${MAX_REVIEW_TRIES + 1} times. Why: ${why.replace(/\s+/g, ' ').slice(0, 300)}. Task note: ${path.join(p.dir, '.multi', 'out', t.id + '.md')}. Only Retry on the project page starts it again.`,
+            { task: t.id, todo: `🧩 Project ${p.name}: task ${t.id} (${t.title}) stopped, its reviewer could not run ${MAX_REVIEW_TRIES + 1} times. Why: ${why.replace(/\s+/g, ' ').slice(0, 300)}. Where to look: ${path.join(p.dir, '.multi', 'out', t.id + '.md')}` });   // the fallback todo keeps beriTodo so Retry can close it
           return;
         }
         t.reviewTries = (t.reviewTries || 0) + 1; t.error = `reviewer could not run (${t.reviewTries}/${MAX_REVIEW_TRIES}), a new one starts: ${why.slice(0, 200)}`;
@@ -351,6 +362,8 @@ export function createMulti({ state, save, broadcast, deps }) {
     // same seat (the long one would re-read its whole history from the cache on every turn). Not for errors or questions to the user; capped.
     if (t.status === 'stuck' && freshIfLong(t) && (t.freshCount || 0) <= FRESH_MAX) t.status = 'pending';
     persist(p); if (t.status === 'verifying' || t.status === 'pending') tick();
+    // its own Telegram message is gone (a background conversation): the planner hears it, with the end of the reply (the question itself)
+    if (['error', 'needs-answer', 'stuck'].includes(t.status)) alert(p, true, `${t.id} (${t.title}) is ${t.status.toUpperCase()}: ${t.status === 'error' ? t.error : t.status === 'needs-answer' ? 'it asks a question' : 'its turn ended without the out file and without a question'}. Its last reply ends: "${String(text || '').replace(/\s+/g, ' ').slice(-1200)}". A route.json text entry for it answers it and lets it continue.`);
   }
 
   // The planner's answer to the user in the plan conversation of an approved project: .multi/route.json = [{ task, text }] goes into each task's
@@ -381,6 +394,8 @@ export function createMulti({ state, save, broadcast, deps }) {
       if (!t || !text) { deps.log?.(`[multi] ${p.id} route: skipped ${JSON.stringify(r).slice(0, 120)} (unknown task or no text)`); errs.push(`${JSON.stringify(r).slice(0, 80)}: unknown task or no text`); continue; }
       // Straight into the conversation only when it is finished or simply working; otherwise (not started, waiting for a dispatch, a fix,
       // its owners, or the user) it rides along with the next prompt the console sends that task anyway.
+      // A task that stopped on a question, an error or unfinished: the planner's answer is what it waited for, so it runs again with it (as Retry).
+      if (['needs-answer', 'stuck', 'error'].includes(t.status)) { const had = t.extra; (t.extra ||= []).push(text); try { retry(p.id, t.id); } catch (e) { t.extra = had; errs.push(`${t.id}: ${e.message}`); } continue; }
       if (!t.conv || !(t.status === 'done' || (t.status === 'running' && !t.waitFix))) { (t.extra ||= []).push(text); continue; }
       t.routed = true;
       deps.send({ conversationId: t.conv, text: `The user, via the planner of "${p.name}", for your task ${t.id} (${t.title}):\n${text}` })
@@ -399,6 +414,39 @@ If this message asks for changes to the work, do NOT build anything yourself: wr
 New work no task covers: an entry {"action":"add","task":{"title":"...","discipline":"<${Object.keys(deps.map).join('|')}>","brief":"<self-contained, as in plan.json>","deps":["<task ids>"],"check":"<optional shell command>"}}. A done task that must be redone from scratch: {"action":"redo","task":"<task id>","text":"<optional extra instructions>"}. Either reopens a finished project and its integration runs again.
 Then tell the user in one short line which task got what. A question only: just answer.]`;
   }
+
+  // An engine event the user used to get themselves (Telegram, a board task) goes to the planner instead. fb = the old path, used when there is no
+  // plan conversation (or it was deleted): { notify: kind } (Telegram), { todo, task } (board task, kept on the task so Retry closes it).
+  function alert(p, block, text, fb = {}) {
+    if (!p.planConv) return fallback(p, fb);
+    (p.events ||= []).push({ at: now(), block, text, ...fb }); persist(p);   // sent by flushEvents on a later tick
+  }
+  function fallback(p, { notify, todo, task } = {}) {
+    if (notify) deps.notify?.(p, notify);
+    if (todo) { const id = deps.todo?.(todo), t = task && p.tasks.find((x) => x.id === task); if (t) { t.beriTodo = id; persist(p); } }
+  }
+  // ONE message into the plan conversation for everything queued; never into a running planner turn (it goes out after its settle).
+  async function flushEvents(p) {
+    const q = p.events; if (!q?.length) return;
+    if (!p.planConv) { p.events = []; for (const e of q) fallback(p, e); return persist(p); }
+    const t = now(), b = q.find((e) => e.block);
+    if (b ? t - b.at < BLOCK_MS : t - q[0].at < ROUTINE_MS) return;
+    if (t < (p.eventsRetryAt || 0) || deps.working?.(p.planConv)) return;
+    p.events = []; p.eventsRetryAt = 0; persist(p);
+    try {
+      await deps.send({ conversationId: p.planConv, text: eventsPrompt(p, q) });
+      deps.log?.(`[multi] ${p.id} ${q.length} event(s) sent to the planner`);
+    } catch (e) {
+      const msg = String(e.message || e); deps.log?.(`[multi] ${p.id} events to the planner failed: ${msg}`);
+      if (/unknown conversation/.test(msg)) { p.planConv = null; for (const x of q) fallback(p, x); }   // the plan conversation is gone: the user gets them the old way
+      else { p.events = [...q, ...(p.events || [])]; p.eventsRetryAt = t + RETRY_MS; }
+      persist(p);
+    }
+  }
+  const eventsPrompt = (p, q) => `[Console: background update for project "${p.name}" (${p.status}). Its task conversations run in the background and the user does not see them; you are their only contact for this project.
+${q.map((e) => `- ${new Date(e.at).toISOString().slice(11, 16)} UTC ${e.block ? '(needs action) ' : ''}${e.text}`).join('\n')}
+
+Handle what you can yourself through .multi/route.json (see the note below): answer a task's question, give an errored or stuck task its next step, redo or add work. Ask the user in your reply ONLY what needs the user themselves: a decision, a login, money, a fact only they know (Retry on the project page is also theirs). Keep the reply short: one line per item, then their questions; nothing for them = one line.]` + routeNote({ multi: { pid: p.id, task: 'plan' } });
 
   // An owner task finished its turn on a gate's findings: its changes were asked for (no changed-after-PASS warning); when the last owner
   // has answered, the gate re-checks in its own conversation with the same findings.
@@ -427,7 +475,7 @@ Then tell the user in one short line which task got what. A question only: just 
     if (p.integrateSent) started.push('integration');
     if (!started.length) return;   // nothing built on it yet: the dependents will start from the new version
     deps.log?.(`[multi] ${p.id}/${t.id} changed after its PASS (${changed.join(', ')}); already started on the old version: ${started.join(', ')}`);
-    deps.todo?.(`🧩 Project ${p.name}: task ${t.id} (${t.title}) changed after it passed verification (${changed.join(', ')}), and the change itself was not verified. Tasks ${started.join(', ')} already started or were verified on the previous version and may break. To re-check them: Retry each one on the project page (it runs again in a fresh conversation).`);
+    alert(p, true, `${t.id} (${t.title}) CHANGED after its PASS (${changed.join(', ')}) and the change was not verified; already started on the old version: ${started.join(', ')}. Redo them via route.json if they need the new version.`, { todo: `🧩 Project ${p.name}: task ${t.id} (${t.title}) changed after it passed verification (${changed.join(', ')}), and the change itself was not verified. Tasks ${started.join(', ')} already started or were verified on the previous version and may break. To re-check them: Retry each one on the project page (it runs again in a fresh conversation).` });
   }
 
   // Step A of the verify loop: the task's "check" command. Not awaited by pass() (it may take 10 min); the in-memory set keeps one run per
@@ -450,10 +498,12 @@ Then tell the user in one short line which task got what. A question only: just 
     deps.log?.(`[multi] ${p.id}/${t.id} verification FAIL (${(t.attempts || 0) >= MAX_FIXES ? 'no fix rounds left -> needs-you' : `starting fix round ${(t.attempts || 0) + 1}/${MAX_FIXES}`})`);
     if ((t.attempts || 0) >= MAX_FIXES) {
       t.status = 'needs-you'; t.error = why.slice(0, 1500); persist(p);
-      t.beriTodo = deps.todo?.(`🧩 Project ${p.name}: task ${t.id} (${t.title}) failed verification ${MAX_FIXES + 1} times and stopped. Why: ${why.replace(/\s+/g, ' ').slice(0, 300)}. Where to look: ${reviewFile(p.dir, t.id, t.reviewKey)} and ${path.join(p.dir, '.multi', 'out')}`); persist(p);   // keeps beriTodo so Retry can close it
+      alert(p, true, `${t.id} (${t.title}) is STOPPED (needs-you): it failed verification ${MAX_FIXES + 1} times. Why: ${why.replace(/\s+/g, ' ').slice(0, 300)}. Files: ${reviewFile(p.dir, t.id, t.reviewKey)} and ${path.join(p.dir, '.multi', 'out')}. Only Retry on the project page starts it again.`,
+        { task: t.id, todo: `🧩 Project ${p.name}: task ${t.id} (${t.title}) failed verification ${MAX_FIXES + 1} times and stopped. Why: ${why.replace(/\s+/g, ' ').slice(0, 300)}. Where to look: ${reviewFile(p.dir, t.id, t.reviewKey)} and ${path.join(p.dir, '.multi', 'out')}` });   // the fallback todo keeps beriTodo so Retry can close it
       return;
     }
     t.attempts = (t.attempts || 0) + 1;
+    alert(p, false, `${t.id} (${t.title}) failed verification, fix round ${t.attempts}/${MAX_FIXES} started: ${why.replace(/\s+/g, ' ').slice(0, 200)}`);
     // The out file is the "task finished" trigger: move it aside so only a NEW one starts the next verification.
     try { if (fs.existsSync(outFile(p, t.id))) fs.renameSync(outFile(p, t.id), outFile(p, `${t.id}.fail-${t.attempts}`)); } catch (e) { deps.log?.(`[multi] ${p.id}/${t.id} move out file: ${e.message}`); }
     const owners = GATES.has(t.discipline) ? t.deps.map((id) => p.tasks.find((x) => x.id === id)).filter((d) => d && d.status === 'done' && d.conv && !d.fixFor) : [];   // an owner busy with another gate's findings is left out

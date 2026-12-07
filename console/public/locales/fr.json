@@ -43,6 +43,7 @@
   "side.showFewer": "Afficher moins",
   "side.showMore": "Afficher {n} de plus",
   "side.showArchived": "Afficher les archivées ({n})",
+  "side.bgConvs": "{project} : discussions en arrière-plan ({n})",
   "side.hideArchived": "Masquer les archivées ({n})",
   "side.all": "Tout",
   "side.details": "Détails de {seat}",

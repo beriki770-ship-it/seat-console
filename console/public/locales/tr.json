@@ -43,6 +43,7 @@
   "side.showFewer": "Daha az göster",
   "side.showMore": "{n} tane daha göster",
   "side.showArchived": "Arşivi göster ({n})",
+  "side.bgConvs": "{project}: arka plan sohbetleri ({n})",
   "side.hideArchived": "Arşivi gizle ({n})",
   "side.all": "Tümü",
   "side.details": "{seat} ayrıntıları",

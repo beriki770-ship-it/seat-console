@@ -43,6 +43,7 @@
   "side.showFewer": "Tampilkan lebih sedikit",
   "side.showMore": "Tampilkan {n} lagi",
   "side.showArchived": "Tampilkan arsip ({n})",
+  "side.bgConvs": "{project}: obrolan latar belakang ({n})",
   "side.hideArchived": "Sembunyikan arsip ({n})",
   "side.all": "Semua",
   "side.details": "Detail {seat}",

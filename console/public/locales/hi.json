@@ -43,6 +43,7 @@
   "side.showFewer": "कम दिखाएँ",
   "side.showMore": "{n} और दिखाएँ",
   "side.showArchived": "आर्काइव दिखाएँ ({n})",
+  "side.bgConvs": "{project}: बैकग्राउंड चैट ({n})",
   "side.hideArchived": "आर्काइव छिपाएँ ({n})",
   "side.all": "सभी",
   "side.details": "{seat} का विवरण",

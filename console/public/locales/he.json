@@ -43,6 +43,7 @@
   "side.showFewer": "פחות",
   "side.showMore": "עוד {n}",
   "side.showArchived": "הצגת הארכיון ({n})",
+  "side.bgConvs": "{project}: שיחות ברקע ({n})",
   "side.hideArchived": "הסתרת הארכיון ({n})",
   "side.all": "הכול",
   "side.details": "פרטים על {seat}",

@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
-import { createMulti, validatePlan, planPrompt, seatFor, blockedUntil, loadDisciplines, MARGIN_MS, reviewFile } from './multi.mjs';
+import { createMulti, validatePlan, planPrompt, seatFor, blockedUntil, loadDisciplines, MARGIN_MS, reviewFile, isBg, BLOCK_MS, ROUTINE_MS } from './multi.mjs';
 import { shq } from './journal.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -197,6 +197,7 @@ assert.ok(!m.view()[0].brief && !m.view()[0].tasks.some((t) => t.brief), 'view s
   const until = async (cond, what, ms = 15000) => { const t0 = Date.now(); while (!cond()) { if (Date.now() - t0 > ms) throw new Error('timed out waiting for ' + what); await new Promise((r) => setTimeout(r, 20)); } };
   const js = (code) => `"${process.execPath}" -e "${code}"`;   // portable check commands (no sh-only builtins)
   const todos = [], closed = [], convs3 = {};
+  const asked = (q) => (q.events || []).filter((e) => e.todo);   // what used to be a board task now waits for the planner (fallback text kept on the event)
   const mk = (st, mp, prefix) => { const io = { sends: [], k: 0, logs: [] }; io.m = createMulti({ state: st, save: () => {}, broadcast: () => {}, deps: {
     map: mp, owner, seats: SEATS, root, now: () => T0, windows: () => undefined, notify: () => {}, log: (l) => io.logs.push(l), todo: (w) => { todos.push(w); return 'td' + todos.length; }, todoClose: (id) => closed.push(id),
     working: (id) => !!io.busy?.has(id), checkEnv: () => ({ ...process.env, MULTI_CHECK_ENV: 'clean' }),   // the check gets the env the console hands it (server: cleanEnv)
@@ -255,7 +256,7 @@ assert.ok(!m.view()[0].brief && !m.view()[0].tasks.some((t) => t.brief), 'view s
   assert.ok(!A.sends.some((s) => /review flaky/.test(s.title || '')), 'a failed check skips the reviewer');
   const nB = A.sends.length; out(q3, 'flaky'); A.m.settled(convs3[fconv], {});
   await until(() => flaky.status === 'needs-you', 'needs-you');
-  assert.equal(todos.length, 1); assert.match(todos[0], /Project Verify/); assert.match(todos[0], /flaky/);
+  assert.equal(todos.length, 0, 'no board task: the planner hears it'); assert.equal(asked(q3).length, 1); assert.match(asked(q3)[0].todo, /Project Verify/); assert.match(asked(q3)[0].text, /flaky .*STOPPED \(needs-you\)/); assert.ok(asked(q3)[0].block);
   assert.ok(A.logs.some((l) => l.includes('flaky verification FAIL (no fix rounds left -> needs-you)')));
   await A.m.tick(); assert.equal(A.sends.length, nB, 'needs-you stops: nothing sent'); assert.equal(q3.status, 'running', 'no integration without every PASS');
 
@@ -271,9 +272,9 @@ assert.ok(!m.view()[0].brief && !m.view()[0].tasks.some((t) => t.brief), 'view s
   A.m.settled(convs3[api3.reviewConv], {}); await until(() => api3.attempts === 2 && api3.status === 'running', 'api fix 2');
   assert.match(A.sends.at(-1).text, /the \/health route is missing/);
   // the user's Retry on needs-you: fresh fix rounds, verification again (the out file is still there)
-  const flakyTodo = flaky.beriTodo; assert.ok(flakyTodo, 'the board task id is kept on the task');
+  assert.equal(flaky.beriTodo, undefined, 'no board task to keep');
   A.m.retry(q3.id, 'flaky'); assert.equal(flaky.attempts, 0); assert.equal(flaky.status, 'verifying');
-  assert.deepEqual(closed, [flakyTodo], 'Retry closes the board task that stopped it'); assert.equal(flaky.beriTodo, undefined);
+  assert.deepEqual(closed, [], 'nothing to close');
   A.m.cancel(q3.id);
 
   // restart mid-verify: a new console instance on the saved state re-runs the running check, then reviews; a running reviewer is reattached, not redone
@@ -311,16 +312,16 @@ assert.ok(!m.view()[0].brief && !m.view()[0].tasks.some((t) => t.brief), 'view s
     const [ui, qa] = qs.tasks;
     out(qs, 'ui'); S.m.settled(convs3[ui.conv], {}); await until(() => ui.reviewConv, 'ui reviewer');
     verdict(qs, ui, { verdict: 'PASS', reasons: [] }); S.m.settled(convs3[ui.reviewConv], {}); await until(() => qa.status === 'running', 'qa started');
-    const n0 = todos.length;
-    S.m.settled(convs3[ui.conv], {}); assert.equal(todos.length, n0, 'a turn that changed nothing: no warning');
+    const n0 = asked(qs).length;
+    S.m.settled(convs3[ui.conv], {}); assert.equal(asked(qs).length, n0, 'a turn that changed nothing: no warning');
     const f = path.join(qs.dir, 'app.js'); fs.writeFileSync(f, 'v2'); const t1 = new Date(ui.doneAt + 1); fs.utimesSync(f, t1, t1);   // after the PASS, before the warning
     fs.mkdirSync(path.join(qs.dir, 'node_modules'), { recursive: true }); fs.writeFileSync(path.join(qs.dir, 'node_modules', 'x.js'), '');
-    S.m.settled(convs3[ui.conv], { turnAt: ui.doneAt + 2 }); assert.equal(todos.length, n0, 'a file written before this turn began (a running dependent) is not this turn\'s change');
-    S.m.settled(convs3[ui.conv], { turnAt: ui.doneAt }); assert.equal(todos.length, n0 + 1); assert.match(todos.at(-1), /ui .*app\.js.*qa /s); assert.doesNotMatch(todos.at(-1), /node_modules/);
+    S.m.settled(convs3[ui.conv], { turnAt: ui.doneAt + 2 }); assert.equal(asked(qs).length, n0, 'a file written before this turn began (a running dependent) is not this turn\'s change');
+    S.m.settled(convs3[ui.conv], { turnAt: ui.doneAt }); assert.equal(asked(qs).length, n0 + 1); assert.match(asked(qs).at(-1).todo, /ui .*app\.js.*qa /s); assert.doesNotMatch(asked(qs).at(-1).todo, /node_modules/); assert.match(asked(qs).at(-1).text, /CHANGED after its PASS/);
     assert.equal(ui.status, 'done'); assert.equal(qa.status, 'running', 'nothing restarts by itself');
-    S.m.settled(convs3[ui.conv], { turnAt: ui.doneAt }); assert.equal(todos.length, n0 + 1, 'the same change warns once');
+    S.m.settled(convs3[ui.conv], { turnAt: ui.doneAt }); assert.equal(asked(qs).length, n0 + 1, 'the same change warns once');
     const f2 = path.join(qs.dir, 'app2.js'); fs.writeFileSync(f2, 'v3'); const t2 = new Date(ui.staleWarnedAt + 1); fs.utimesSync(f2, t2, t2);
-    S.m.settled(convs3[ui.conv], { turnAt: ui.staleWarnedAt }); assert.equal(todos.length, n0 + 1, 'one warning per PASS: follow-up turns add none');
+    S.m.settled(convs3[ui.conv], { turnAt: ui.staleWarnedAt }); assert.equal(asked(qs).length, n0 + 1, 'one warning per PASS: follow-up turns add none');
     S.m.cancel(qs.id); }
 
   // a gate (review/testing) FAILs: its findings go to the tasks it depends on (their own conversations), each fixes its own part; when all
@@ -333,7 +334,7 @@ assert.ok(!m.view()[0].brief && !m.view()[0].tasks.some((t) => t.brief), 'view s
     for (const k of [fe, be]) { out(qg, k.id); G.m.settled(convs3[k.conv], {}); await until(() => k.reviewConv, k.id + ' reviewer'); verdict(qg, k, { verdict: 'PASS', reasons: [] }); G.m.settled(convs3[k.reviewConv], {}); }
     await until(() => qa.status === 'running' && qa.conv, 'gate started');
     out(qg, 'qa'); G.m.settled(convs3[qa.conv], {}); await until(() => qa.reviewConv, 'gate reviewer');
-    const n0 = todos.length, s0 = G.sends.length;
+    const n0 = asked(qg).length, s0 = G.sends.length;
     verdict(qg, qa, { verdict: 'FAIL', reasons: ['legal name in index.html (frontend)'] }); G.m.settled(convs3[qa.reviewConv], {});
     assert.equal(qa.status, 'running'); assert.deepEqual(qa.waitFix, ['fe', 'be']); assert.equal(qa.attempts, 1);
     await until(() => G.sends.length === s0 + 2, 'findings sent to both owners');
@@ -343,7 +344,7 @@ assert.ok(!m.view()[0].brief && !m.view()[0].tasks.some((t) => t.brief), 'view s
     const f = path.join(qg.dir, 'index.html'); fs.writeFileSync(f, 'fixed'); const t1 = new Date(fe.doneAt + 1); fs.utimesSync(f, t1, t1);
     G.m.settled(convs3[fe.conv], { turnAt: fe.doneAt }); assert.equal(qa.status, 'running', 'waits for the last owner'); assert.deepEqual(qa.waitFix, ['be']);
     G.m.settled(convs3[be.conv], { error: 'boom' }); await until(() => G.sends.at(-1).conversationId === qa.conv, 'gate re-checks');
-    assert.match(G.sends.at(-1).text, /have answered/); assert.equal(qa.status, 'running'); assert.equal(todos.length, n0, 'requested fixes raise no warning');
+    assert.match(G.sends.at(-1).text, /have answered/); assert.equal(qa.status, 'running'); assert.equal(asked(qg).length, n0, 'requested fixes raise no warning');
     G.m.cancel(qg.id); }
 
   // The user writes in the plan conversation of a running project: the console adds a routing note; the planner's .multi/route.json goes into
@@ -448,9 +449,9 @@ assert.ok(!m.view()[0].brief && !m.view()[0].tasks.some((t) => t.brief), 'view s
     assert.equal(busy.status, 'review'); assert.equal(busy.reviewTries, i); assert.ok(!busy.attempts, 'a reviewer that could not run is not a fix round');
   }
   assert.equal(authorSends(), a0, 'the author gets no pointless fix');
-  const tn0 = todos.length; E.m.settled(convs3[busy.reviewConv], { error: 'quota: gave up' });
+  const tn0 = asked(q6).length; E.m.settled(convs3[busy.reviewConv], { error: 'quota: gave up' });
   assert.equal(busy.status, 'needs-you'); assert.match(busy.error, /reviewer could not run/); assert.ok(!busy.attempts);
-  assert.equal(todos.length, tn0 + 1); assert.match(todos.at(-1), /reviewer could not run/); assert.match(todos.at(-1), /busy/);
+  assert.equal(asked(q6).length, tn0 + 1); assert.match(asked(q6).at(-1).todo, /reviewer could not run/); assert.match(asked(q6).at(-1).text, /busy .*reviewer could not run/); assert.equal(todos.length, 0, 'never a board task while there is a planner');
   E.m.cancel(q6.id);
 
   if (process.platform !== 'win32') {
@@ -480,6 +481,52 @@ assert.ok(!m.view()[0].brief && !m.view()[0].tasks.some((t) => t.brief), 'view s
     }
     F.m.cancel(q7.id);
   }
+}
+// ---- task/reviewer/integration conversations run in the background; the engine's events go to the PLANNER as one message ----
+{
+  let clock = T0; const cv = {}, sent = [], todos = [], closed = [], busy = new Set(); let k = 0;
+  const B = createMulti({ state: {}, save: () => {}, broadcast: () => {}, deps: {
+    map: { copy: 'info', backend: 'dev', review: 'ops' }, owner, seats: SEATS, root, now: () => clock, windows: () => undefined, log: () => {}, working: (id) => busy.has(id),
+    todo: (w) => { todos.push(w); return 'td' + todos.length; }, todoClose: (id) => closed.push(id), notify: () => {},
+    send: async (b) => { if (b.conversationId && !cv[b.conversationId]) throw new Error('unknown conversation'); const c = b.conversationId ? cv[b.conversationId] : (cv['b' + ++k] = { id: 'b' + k, seat: b.seat }); sent.push(b); return c; } } });
+  const q = B.create({ name: 'Bg', brief: 'b' }); await B.tick();
+  fs.writeFileSync(path.join(q.dir, '.multi', 'plan.json'), JSON.stringify({ tasks: [{ id: 'a', discipline: 'copy', brief: 'x' }, { id: 'b', discipline: 'backend', brief: 'y' }] }));
+  B.settled(cv[q.planConv], {}); B.approve(q.id); await B.tick();
+  const [ta, tb] = q.tasks, toPlanner = () => sent.filter((x) => x.conversationId === q.planConv);
+  // which conversations are background: every one the engine made, except the plan conversation; none while the project has no planner
+  const projects = { [q.id]: q };
+  assert.ok(isBg(cv[ta.conv], projects), 'task conversation = background'); assert.ok(!isBg(cv[q.planConv], projects), 'the plan conversation is the user\'s');
+  assert.ok(isBg({ multi: { pid: q.id, task: 'review:a' } }, projects) && isBg({ multi: { pid: q.id, task: 'integrate' } }, projects), 'reviewer + integration = background');
+  assert.ok(!isBg({ multi: { pid: q.id, task: 'a' } }, { [q.id]: { ...q, planConv: null } }), 'no planner: the old alerts stay'); assert.ok(!isBg({ id: 'x' }, projects));
+  // a task asks a question: a blocking event, debounced BLOCK_MS, then ONE message into the plan conversation; never a board task
+  B.settled(cv[ta.conv], { needsAnswer: true, text: 'Which colour should the logo be?' }); assert.equal(ta.status, 'needs-answer');
+  await B.tick(); assert.equal(toPlanner().length, 0, 'debounced');
+  clock += BLOCK_MS; await B.tick(); await new Promise((r) => setImmediate(r));
+  assert.equal(toPlanner().length, 1); assert.equal(todos.length, 0, 'the planner, not the board');
+  const msg = toPlanner()[0].text; assert.match(msg, /a \(a\) is NEEDS-ANSWER[\s\S]*Which colour should the logo be\?/); assert.match(msg, /ONLY what needs the user/); assert.match(msg, /route\.json/);
+  assert.equal(q.events.length, 0); await B.tick(); assert.equal(toPlanner().length, 1, 'sent once');
+  // the planner answers through route.json: the waiting task runs again in its own conversation with the answer
+  const ac = ta.conv; fs.writeFileSync(path.join(q.dir, '.multi', 'route.json'), JSON.stringify([{ task: 'a', text: 'blue' }]));
+  B.settled(cv[q.planConv], {}); await B.tick();
+  assert.equal(ta.status, 'running'); assert.equal(sent.at(-1).conversationId, ac); assert.match(sent.at(-1).text, /The user added later[\s\S]*blue/);
+  // routine events (a PASS, a fix round) wait up to ROUTINE_MS ...
+  fs.writeFileSync(path.join(q.dir, '.multi', 'out', 'a.md'), 'done'); B.settled(cv[ta.conv], {}); await B.tick();
+  fs.writeFileSync(reviewFile(q.dir, 'a', ta.reviewKey), JSON.stringify({ verdict: 'PASS' })); B.settled(cv[ta.reviewConv], {}); assert.equal(ta.status, 'done');
+  clock += BLOCK_MS; await B.tick(); assert.equal(toPlanner().length, 1, 'a routine event alone does not wake the planner');
+  clock += ROUTINE_MS; await B.tick(); await new Promise((r) => setImmediate(r)); assert.equal(toPlanner().length, 2); assert.match(toPlanner()[1].text, /a \(a\) PASSED/);
+  // ... or ride along with the next blocking flush; while the planner works nothing is sent, it goes out on its settle
+  B.settled(cv[tb.conv], { error: 'API Error: 500' }); assert.equal(tb.status, 'error');
+  busy.add(q.planConv); clock += BLOCK_MS; await B.tick(); assert.equal(toPlanner().length, 2, 'queued while the planner works');
+  busy.delete(q.planConv); B.settled(cv[q.planConv], {}); await new Promise((r) => setImmediate(r));
+  assert.equal(toPlanner().length, 3, 'sent on the planner\'s settle'); assert.match(toPlanner()[2].text, /b \(b\) is ERROR: API Error: 500/);
+  // the plan conversation was deleted: the old path (board task kept on the task, Retry closes it) for what was queued and what comes later
+  const tbConv = tb.conv; B.retry(q.id, 'b'); await B.tick(); fs.writeFileSync(path.join(q.dir, '.multi', 'out', 'b.md'), 'done'); B.settled(cv[tbConv], {}); await B.tick();
+  for (let i = 0; i < 3; i++) { const rv = tb.reviewConv; B.settled(cv[rv], { error: 'overloaded' }); await B.tick(); }
+  assert.equal(tb.status, 'needs-you'); assert.equal(todos.length, 0);
+  delete cv[q.planConv]; clock += BLOCK_MS; await B.tick(); await new Promise((r) => setImmediate(r));
+  assert.equal(q.planConv, null); assert.equal(todos.length, 1); assert.match(todos[0], /reviewer could not run/); assert.equal(tb.beriTodo, 'td1');
+  B.retry(q.id, 'b'); assert.deepEqual(closed, ['td1'], 'Retry still closes the fallback board task');
+  B.cancel(q.id);
 }
 fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(path.dirname(discFile), { recursive: true, force: true });
 console.log('test-multi: all passed');

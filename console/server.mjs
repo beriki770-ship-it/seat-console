@@ -34,7 +34,7 @@ import { nextTitle, autoHandoffStep, handoffReadyPath, autoHandoffPrompt, contin
 import { isQuotaStop, resumeAt, RESUME_TEXT, MAX_TRIES as QUOTA_MAX_TRIES } from './quotawait.mjs';
 import { allowedDir, convProject, detectProject, gitInfo, handoffHead, newChatCwd } from './project.mjs';
 import { byProject, relatedFor } from './touched.mjs';
-import { createMulti, loadDisciplines, blockedUntil } from './multi.mjs';
+import { createMulti, loadDisciplines, blockedUntil, isBg } from './multi.mjs';
 import { openIntents, settle as settleIntent, withUnknown, CLI_CMD as JOURNAL_CMD, CLI_PATH as JOURNAL_CLI } from './journal.mjs';
 import { readTodos, markTodo, addTodo, parseDue, checkTodos } from './todos.mjs';
 import { createIdeas, digestDue } from './ideas.mjs';
@@ -377,7 +377,8 @@ const QUIET_MS = 20000;
 const effStatus = (c) => { const r = R(c); if (r.status === 'stopped' && r.proc) return 'idle'; /* a live process is never `stopped` */ return r.status === 'idle' && ((c.bg?.length || 0) > 0 || Date.now() - r.activityAt < QUIET_MS) ? 'working' : r.status; };
 // A conversation on a remote that ssh cannot reach (and that has no live link) reads `error · unreachable since HH:MM` until the remote answers again.
 const unknownOf = (c) => { const u = openOf(c.id); return u.length ? { unknownActions: u.length, unknown: u.slice(0, 20).map(({ id, what, check }) => ({ id, what, check })) } : { unknownActions: 0 }; };
-const summary = (c) => { const r = R(c), status = r.shown = effStatus(c), cut = !!c.remote && remoteDown.has(c.remote) && !r.proc; return { id: c.id, seat: c.remote ? groupOf(c.remote) : c.seat /* the page files a conversation under its group */, title: c.title, mode: c.mode, cwd: c.cwd, model: c.model, effort: c.effort, cost: c.cost, status: cut ? 'error' : status, background: cut ? downText(c.remote) : backgroundText(c.bg || []), pending: r.perms.size, needsAnswer: !!c.needsAnswer, pins: activePins(c), suggest: c.suggest || [], archived: !!c.archived, keep: !!c.keep, noAutoHandoff: !!c.noAutoHandoff, project: c.project || null, quotaWait: c.quotaWait?.until || 0, updatedAt: c.updatedAt, sessionId: c.sessionId, ctx: ctxView(c), ...unknownOf(c) }; };
+function bgConv(c) { return isBg(c, state.multi); }   // a project's task/reviewer/integration conversation: no alerts of its own, the planner hears (multi.mjs isBg)
+const summary = (c) => { const r = R(c), status = r.shown = effStatus(c), cut = !!c.remote && remoteDown.has(c.remote) && !r.proc; return { id: c.id, seat: c.remote ? groupOf(c.remote) : c.seat /* the page files a conversation under its group */, title: c.title, mode: c.mode, cwd: c.cwd, model: c.model, effort: c.effort, cost: c.cost, status: cut ? 'error' : status, background: cut ? downText(c.remote) : backgroundText(c.bg || []), pending: r.perms.size, needsAnswer: !!c.needsAnswer, pins: activePins(c), suggest: c.suggest || [], archived: !!c.archived, keep: !!c.keep, noAutoHandoff: !!c.noAutoHandoff, project: c.project || null, ...(bgConv(c) ? { bgOf: c.multi.pid, bgName: state.multi[c.multi.pid].name } : {}), quotaWait: c.quotaWait?.until || 0, updatedAt: c.updatedAt, sessionId: c.sessionId, ctx: ctxView(c), ...unknownOf(c) }; };
 function setStatus(c, status) { R(c).status = status; if (status !== 'interrupted') c.interrupted = false; c.updatedAt = Date.now(); saveState(); broadcast({ conv: summary(c) }); }
 
 const logFile = (c) => path.join(DATA, 'logs', c.seat, c.id + '.jsonl');
@@ -668,7 +669,7 @@ function handleLine(c, line, end) {
       else { c.quotaTries = 0; info.text = `${ev.result}\n\n⏸ ${QUOTA_MAX_TRIES} resumes in a row hit the limit again; it needs a look`; console.log(`[quota] conv=${c.id.slice(0, 8)} gave up after ${QUOTA_MAX_TRIES} tries`); }
     } else if (!ev.is_error && (c.quotaWait || c.quotaTries)) { c.quotaWait = undefined; c.quotaTries = 0; saveState(); broadcast({ conv: summary(c) }); }   // a turn ended normally (a routine, a background agent after the reset): the work went on, no resume; the next limit counts from 1
     if (!ev.is_error) autoHandoffAtResult(c, ev.result);   // local auto handoff: arm at the crossing / remember HANDOFF-READY (rollover.mjs autoHandoffStep)
-    if (ev.is_error) { r.done = null; if (c.multi && !c.quotaWait) multi.settled(c, { error: String(ev.result || 'run ended with an error').slice(0, 300) }); tg.notify('error', info, PHONE).catch(notifyFailed); }
+    if (ev.is_error) { r.done = null; if (c.multi && !c.quotaWait) multi.settled(c, { error: String(ev.result || 'run ended with an error').slice(0, 300) }); if (!bgConv(c)) tg.notify('error', info, PHONE).catch(notifyFailed); }   // a background one: the planner hears it (multi.mjs)
     else { r.done = { info, at: Date.now() }; settleDone(c); }   // the latest result wins; it is announced once ALL work of the conversation is over
     }
   }
@@ -716,7 +717,8 @@ function settleDone(c) {
   // Two turns finishing within the throttle window: the later one stays pending (re-checked every second) and goes out when the window has passed, it is never dropped.
   if (!doneThrottle.allow(c.id)) return;
   const { info } = r.done; r.done = null;
-  if (c.multi) multi.settled(c, { needsAnswer: !!info.needsAnswer, turnAt: info.out?.since });   // multi-sided project: its .multi/out file starts check + review; done only on PASS (multi.mjs)
+  if (c.multi) multi.settled(c, { needsAnswer: !!info.needsAnswer, turnAt: info.out?.since, text: info.text });   // multi-sided project: its .multi/out file starts check + review; done only on PASS (multi.mjs)
+  if (bgConv(c)) { console.log(`[done] conv=${c.id.slice(0, 8)} notify=quiet (background project conversation, the planner hears it)`); return; }
   if (!info.needsAnswer && quietRepeat(c, info.text)) { console.log(`[done] conv=${c.id.slice(0, 8)} notify=quiet (short repeat)`); return; }
   console.log(`[done] ${new Date().toISOString().slice(11, 19)} conv=${c.id.slice(0, 8)} notify=sent`);
   // The turn's files follow as replies to the done-message, under the same rules as /api/file (outFiles in hardening.mjs).
@@ -824,7 +826,8 @@ setInterval(guard('quota', () => {
       .catch((e) => {   // retried twice, a minute apart; then it needs a person (a write that failed may already have logged the message)
         const fails = (w.fails || 0) + 1; c.quotaWait = fails < 3 ? { until: Date.now() + 60e3, tries: w.tries, fails } : undefined; saveState();
         console.log(`[quota] conv=${c.id.slice(0, 8)} resume send failed (${fails}/3): ${e.message}`);
-        if (fails >= 3) tg.notify('error', { seat: c.seat, title: c.title, text: '⏸ ' + t('bot.server.resumeFailed', { error: e.message }), convId: c.id, files: [] }, PHONE).catch(notifyFailed);
+        if (fails >= 3 && bgConv(c)) multi.settled(c, { error: 'resume after the usage limit failed: ' + e.message });   // background: to the planner
+        else if (fails >= 3) tg.notify('error', { seat: c.seat, title: c.title, text: '⏸ ' + t('bot.server.resumeFailed', { error: e.message }), convId: c.id, files: [] }, PHONE).catch(notifyFailed);
       })
       .finally(() => { quotaBusy.delete(c.id); broadcast({ conv: summary(c) }); });
   }
@@ -970,7 +973,7 @@ function procGone(c, code, err) {
   c.baseCost = (c.baseCost || 0) + r.procCost; r.procCost = 0; r.proc = null; r.perms.clear(); c.bg = []; r.done = null; r.slash = null; r.compacting = false; // no process left to send a pending "finished" later; a stale one would keep the conversation busy
   cleanHostFiles(c);
   r.clampAt = 0;
-  if (c.working) { c.unknownDue = true; clearTurns(c); const text = `process exited (${code}) ${String(err).trim()}`; pushEvent(c, { type: 'console_error', text }); setStatus(c, 'error'); tg.notify('error', { seat: c.seat, title: c.title, text, convId: c.id, unknown: openOf(c.id).length }, PHONE).catch(notifyFailed); }
+  if (c.working) { c.unknownDue = true; clearTurns(c); const text = `process exited (${code}) ${String(err).trim()}`; pushEvent(c, { type: 'console_error', text }); setStatus(c, 'error'); if (bgConv(c)) multi.settled(c, { error: text }); else tg.notify('error', { seat: c.seat, title: c.title, text, convId: c.id, unknown: openOf(c.id).length }, PHONE).catch(notifyFailed); }   // background: the task turns 'error' and the planner hears it
   else setStatus(c, 'stopped');
 }
 // hostLost (the host vanished while we were connected: `interrupted`, recover works) lives in lifecycle.mjs.
@@ -1415,6 +1418,7 @@ const multi = createMulti({ state, save: saveState, broadcast: () => broadcast({
   unknownCount: (ids) => ids.filter(Boolean).reduce((n, id) => n + openOf(id).length, 0),
   ctxPct: (id) => { const c = convOf(id); return c ? ctxView(c)?.pct ?? null : null; },   // token economy: how full a task's context window is
   freshAtPct: () => SET().projectsFreshAtPct ?? 40,
+  working: (id) => { const c = convOf(id); return !!c && (!!c.working || !!c.turns || R(c).status === 'working'); },   // the planner mid-turn: queued updates wait for its settle
   idle: (id) => { const c = convOf(id); return !!c && !c.working && !c.turns && R(c).status !== 'working' && !R(c).perms.size; },
   working: (id) => { const c = convOf(id); return !!c && (!!c.working || !!c.turns || R(c).status === 'working'); },   // a live reviewer: Retry must not start a second one
   todo: (what) => { try { const id = addTodo(TODOS_FILE, null, what, parseDue('+2h')); sendAll({ todos: true }); return id; } catch (e) { console.log('[multi] todo: ' + e.message); } },   // a task that failed verification 3 times -> the user's board

@@ -43,6 +43,7 @@
   "side.showFewer": "줄여 보기",
   "side.showMore": "{n}개 더 보기",
   "side.showArchived": "보관된 대화 보기({n})",
+  "side.bgConvs": "{project}: 백그라운드 대화 ({n})",
   "side.hideArchived": "보관된 대화 숨기기({n})",
   "side.all": "전체",
   "side.details": "{seat} 세부 정보",

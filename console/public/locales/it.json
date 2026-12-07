@@ -43,6 +43,7 @@
   "side.showFewer": "Mostra meno",
   "side.showMore": "Mostra altre {n}",
   "side.showArchived": "Mostra archiviate ({n})",
+  "side.bgConvs": "{project}: chat in background ({n})",
   "side.hideArchived": "Nascondi archiviate ({n})",
   "side.all": "Tutti",
   "side.details": "Dettagli di {seat}",

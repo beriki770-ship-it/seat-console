@@ -43,6 +43,7 @@
   "side.showFewer": "عرض أقل",
   "side.showMore": "عرض {n} أخرى",
   "side.showArchived": "عرض المؤرشفة ({n})",
+  "side.bgConvs": "{project}: محادثات في الخلفية ({n})",
   "side.hideArchived": "إخفاء المؤرشفة ({n})",
   "side.all": "الكل",
   "side.details": "تفاصيل {seat}",

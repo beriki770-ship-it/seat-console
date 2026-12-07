@@ -91,6 +91,11 @@ async function telegramE2E() {
   }).listen(0, '127.0.0.1');
   await new Promise((r) => api.once('listening', r));
   fs.writeFileSync(path.join(DATA, 'telegram-off.json'), JSON.stringify({ botToken: '1:TESTTOKEN', chatId: '555' }));
+  // a background conversation of a multi-sided project (a task's, the project has a plan conversation): its automatic alerts stay quiet,
+  // a board task it adds itself still reaches Beri (Beri 2026-12-07)
+  const BG = (await import('node:crypto')).randomUUID();
+  fs.writeFileSync(path.join(DATA, 'state.json'), JSON.stringify({ multi: { bgp00001: { id: 'bgp00001', name: 'Bg Proj', brief: 'b', dir: WORK, owner: 'ops', status: 'cancelled', tasks: [], planConv: 'plan-of-bgp', createdAt: Date.now() } },
+    conversations: { [BG]: { id: BG, seat: 'ops', sessionId: BG, cwd: WORK, mode: 'auto', model: null, effort: null, title: 'Bg task', cost: 0, baseCost: 0, started: false, working: false, updatedAt: Date.now(), multi: { pid: 'bgp00001', task: 't1' } } } }));
   const PORT = await new Promise((r) => { const x = http.createServer().listen(0, '127.0.0.1', () => { const p = x.address().port; x.close(() => r(p)); }); });
   const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^CLAUDE/i.test(k))), HOME: path.join(WORK, 'home'), VOICE_PY: STUB, SEAT_TG_API: `http://127.0.0.1:${api.address().port}` };
   const fd = fs.openSync(path.join(DATA, 'server.log'), 'a');
@@ -132,6 +137,14 @@ async function telegramE2E() {
     const er = calls.find((c) => c.method === 'sendMessage' && c.body.reply_to_message_id === 91).body.text; assert.ok(er.startsWith('❌') && /closed/i.test(er), er);
     assert.equal(readTodos(TF).find((k) => k.id === tid).comments.length, 1); await sleep(500); assert.equal(fs.readFileSync(log, 'utf8').length, before);
     console.log('test-todos: telegram reply -> task comment (voice, stub Whisper) end to end OK');
+    // background conversation: its finished turn sends nothing (a normal one's does), its own board task still goes out
+    await wait(() => calls.some((c) => c.method === 'sendMessage' && /echo: hello/.test(c.body.text || '')));   // control: the normal conversation's done message
+    assert.equal((await req('POST', '/api/send', { conversationId: BG, text: 'bgwork' }, TOKEN)).code, 200);
+    await wait(() => new RegExp(`conv=${BG.slice(0, 8)} notify=quiet \\(background project`).test(fs.readFileSync(path.join(DATA, 'server.log'), 'utf8')));
+    assert.ok(!calls.some((c) => /echo: bgwork/.test(c.body?.text || '')), 'a background conversation sent its done message');
+    addTodo(TF, BG, 'Pay the domain invoice for the project');
+    await wait(() => calls.some((c) => c.method === 'sendMessage' && /Pay the domain invoice for the project/.test(c.body.text || '')));
+    console.log('test-todos: background conversation quiet, its own board task still sent OK');
   } catch (e) { try { console.log(fs.readFileSync(path.join(DATA, 'server.log'), 'utf8').slice(-3000)); console.log('getUpdates', calls.filter((c) => c.method === 'getUpdates').length, JSON.stringify(calls.filter((c) => c.method === 'getUpdates').slice(-2).map((c) => c.body))); console.log(JSON.stringify(calls.filter((c) => c.method !== 'getUpdates').map((c) => [c.method, c.body.text]).slice(-8))); } catch {} throw e; }
   finally { srv.kill(); api.close(); await sleep(300); fs.rmSync(WORK, { recursive: true, force: true }); if (OWN_SEATS) fs.rmSync(ROOT_SEATS, { force: true }); }
 }
