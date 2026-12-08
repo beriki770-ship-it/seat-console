@@ -76,6 +76,16 @@ try {
   markTodo(f, ap2, 'reopen'); x = readTodos(f).find((k) => k.id === ap2); assert.ok(!x.doneAt && !x.outcome && x.kind === 'approval');
   const id6 = cli({ SEAT_CONV: 'cc' }, 'add', 'Approve the', 'invoice', '--approve', '--due', '+1h'); x = readTodos(f).find((k) => k.id === id6); assert.equal(x.kind, 'approval'); assert.equal(x.what, 'Approve the invoice');
   assert.throws(() => cli({ SEAT_CONV: 'cc' }, 'done', id6, 'x')); assert.throws(() => cli({ SEAT_CONV: 'cc' }, 'add', 'x', '--approve', '--check', 'true'));
+  // never cut a card mid-sentence. Over 600 chars is refused; the full content rides as --file (copied next to the board) or --link
+  const long = 'x'.repeat(601), att = path.join(dir, 'changes list.md'); fs.writeFileSync(att, '# all 40 changes\n');
+  assert.throws(() => cli({ SEAT_CONV: 'cc' }, 'add', long, '--approve'), /601 characters/);
+  assert.throws(() => cli({ SEAT_CONV: 'cc' }, 'add', long, '--approve', '--file', att), /601 characters/);
+  assert.throws(() => cli({ SEAT_CONV: 'cc' }, 'add', 'x', '--file', path.join(dir, 'nope.md')), /does not exist/);
+  assert.throws(() => cli({ SEAT_CONV: 'cc' }, 'add', 'x', '--link', 'javascript:alert(1)'), /http/);
+  assert.throws(() => cli({ SEAT_CONV: 'cc' }, 'add', 'x', '--agent', '--file', att), /not with --agent/);
+  const id7 = cli({ SEAT_CONV: 'cc' }, 'add', 'Approve the 40 GBP changes', '--approve', '--file', att, '--link', 'https://example.com/list'); x = readTodos(f).find((k) => k.id === id7);
+  assert.equal(x.what, 'Approve the 40 GBP changes'); assert.equal(x.link, 'https://example.com/list'); assert.equal(x.file, path.join(dir, 'todo-files', id7 + '-changes_list.md'));
+  fs.rmSync(att); assert.equal(fs.readFileSync(x.file, 'utf8'), '# all 40 changes\n');   // the agent's own file is gone, the board's copy stays
   // a comment written from a Telegram reply carries src (the page tags it); the page's path (no opts) never does, nor any other kind
   const tgc = addTodo(f, 'c', 'telegram one'); markTodo(f, tgc, 'comment', 'from the phone', { src: 'telegram' }); markTodo(f, tgc, 'comment', 'from the page'); markTodo(f, tgc, 'done', 'x', { src: 'telegram' });
   assert.deepEqual(readTodos(f).find((k) => k.id === tgc).comments.map((c) => c.src || null), ['telegram', null, null]);
@@ -122,7 +132,7 @@ async function telegramE2E() {
   const api = http.createServer((req, res) => {
     if (req.url.includes('/file/bot')) { req.resume(); return void res.end(fs.readFileSync(path.join(HERE, 'fixtures', 'voice-he.wav'))); }
     let b = ''; req.on('data', (x) => (b += x)); req.on('end', () => {
-      const method = req.url.split('/').pop(), body = b ? JSON.parse(b) : {}; calls.push({ method, body });
+      const method = req.url.split('/').pop(); let body = {}; try { body = b ? JSON.parse(b) : {}; } catch { body = { multipart: b }; } calls.push({ method, body });   // sendDocument comes as multipart
       if (method === 'getUpdates') { const u = updates; updates = []; return void setTimeout(() => res.end(JSON.stringify({ ok: true, result: u })), u.length ? 0 : 150); }
       res.end(JSON.stringify({ ok: true, result: method === 'sendMessage' ? { message_id: ++nextMsg } : method === 'getFile' ? { file_path: 'voice/v.oga' } : true }));
     });
@@ -183,6 +193,14 @@ async function telegramE2E() {
     addTodo(TF, BG, 'Pay the domain invoice for the project');
     await wait(() => calls.some((c) => c.method === 'sendMessage' && /Pay the domain invoice for the project/.test(c.body.text || '')));
     console.log('test-todos: background conversation quiet, its own board task still sent OK');
+    // --file: the card names the file and the file itself goes as a document replying to that card
+    const af = path.join(WORK, 'full-list.md'); fs.writeFileSync(af, 'CHANGE 1 of 40'); const aid = addTodo(TF, conv, 'Approve the GBP list', null, null, 'approval', null, null, { file: af, link: 'https://example.com/l' });
+    await wait(() => calls.some((c) => c.method === 'sendDocument'));
+    const acard = calls.find((c) => c.method === 'sendMessage' && /Approve the GBP list/.test(c.body.text || '')), doc = calls.find((c) => c.method === 'sendDocument').body.multipart;
+    assert.ok(/📎 full-list\.md/.test(acard.body.text) && /🔗 https:\/\/example\.com\/l/.test(acard.body.text), acard.body.text);
+    assert.ok(doc.includes('CHANGE 1 of 40') && doc.includes('full-list.md'), 'document body');
+    assert.match(doc, new RegExp(`name="reply_to_message_id"\r\n\r\n${500 + calls.filter((c) => c.method === 'sendMessage').indexOf(acard) + 1}\r\n`));
+    console.log('test-todos: --file card + document under it OK (' + aid + ')');
     // handoff: Approve delivers the full text into the target ONCE with the prefix, the sender hears APPROVED + where it went; Reject delivers nothing
     const tg2 = await req('POST', '/api/send', { seat: SEAT, text: 'target here', mode: 'auto', cwd: WORK }, TOKEN), TGT = JSON.parse(tg2.body).conversationId, tlog = path.join(DATA, 'logs', SEAT, TGT + '.jsonl');
     await wait(() => fs.existsSync(tlog) && /echo: target here/.test(fs.readFileSync(tlog, 'utf8')));

@@ -29,7 +29,7 @@ export function readTodos(file) {
   for (const l of raw.split('\n')) {
     if (!l.trim()) continue; let e; try { e = JSON.parse(l); } catch { continue; }
     if (!ID_RE.test(e?.id)) continue;
-    if (e.t === 'add') map.set(e.id, { id: e.id, conv: e.conv || null, what: e.what || '', at: e.at, due: e.due || new Date(Date.parse(e.at) + DEFAULT_DUE_MS).toISOString(), ...(typeof e.check === 'string' && e.check ? { check: e.check } : {}), ...(e.kind === 'approval' || e.kind === 'agent' ? { kind: e.kind } : {}), ...(typeof e.pid === 'string' && e.pid ? { pid: e.pid } : {}), ...(e.handoff && typeof e.handoff === 'object' ? { handoff: e.handoff } : {}), comments: [] });
+    if (e.t === 'add') map.set(e.id, { id: e.id, conv: e.conv || null, what: e.what || '', at: e.at, due: e.due || new Date(Date.parse(e.at) + DEFAULT_DUE_MS).toISOString(), ...(typeof e.check === 'string' && e.check ? { check: e.check } : {}), ...(e.kind === 'approval' || e.kind === 'agent' ? { kind: e.kind } : {}), ...(typeof e.pid === 'string' && e.pid ? { pid: e.pid } : {}), ...(e.handoff && typeof e.handoff === 'object' ? { handoff: e.handoff } : {}), ...(typeof e.file === 'string' && e.file ? { file: e.file } : {}), ...(typeof e.link === 'string' && e.link ? { link: e.link } : {}), comments: [] });
     const x = map.get(e.id); if (!x || e.t === 'add') continue;
     if (['comment', 'done', 'dismiss', 'approve', 'reject'].includes(e.t)) { if (e.text) x.comments.push({ text: e.text, at: e.at, ...(e.src === 'telegram' ? { src: 'telegram' } : {}) }); }   // src: written from a Telegram reply (the page tags it)
     if (e.t === 'done') { x.doneAt = e.at; if (e.auto) x.auto = true; }
@@ -44,12 +44,19 @@ function append(file, entry) {
   let lead = ''; try { const s = fs.statSync(file); if (s.size) { const fd = fs.openSync(file, 'r'), b = Buffer.alloc(1); try { fs.readSync(fd, b, 0, 1, s.size - 1); } finally { fs.closeSync(fd); } if (b[0] !== 10) lead = '\n'; } } catch {}
   fs.appendFileSync(file, lead + JSON.stringify({ ...entry, at: new Date().toISOString() }) + '\n');
 }
-export function addTodo(file, conv, what, due = null, check = null, kind = null, pid = null, handoff = null) {   // pid: the multi project it belongs to (its planner may close it); handoff: {from, to, text} delivered on Approve
+export function addTodo(file, conv, what, due = null, check = null, kind = null, pid = null, handoff = null, att = {}) {   // att: { file: absolute path (copied next to the board), link: http(s) url }: the full content the user opens on the phone   // pid: the multi project it belongs to (its planner may close it); handoff: {from, to, text} delivered on Approve
   what = String(what || '').trim(); if (!what) throw new Error('add needs a description of what the user has to do');
   const taken = new Set(readTodos(file).map((x) => x.id));
   let id; do id = crypto.randomBytes(3).toString('hex'); while (taken.has(id));
-  append(file, { t: 'add', id, ...(conv ? { conv } : {}), what: what.slice(0, 600), ...(due ? { due } : {}), ...(check ? { check: String(check).slice(0, 1000) } : {}), ...(kind === 'approval' || kind === 'agent' ? { kind } : {}), ...(pid ? { pid: String(pid) } : {}), ...(handoff ? { handoff } : {}) });
+  append(file, { t: 'add', id, ...(conv ? { conv } : {}), what: what.slice(0, 600), ...(due ? { due } : {}), ...(check ? { check: String(check).slice(0, 1000) } : {}), ...(kind === 'approval' || kind === 'agent' ? { kind } : {}), ...(pid ? { pid: String(pid) } : {}), ...(handoff ? { handoff } : {}), ...(att.file ? { file: keepFile(file, id, att.file) } : {}), ...(att.link ? { link: att.link } : {}) });
   return id;
+}
+// The card can go out hours later (lead time, night): the agent's /tmp file may be gone by then, so the board keeps its own copy.
+export const WHAT_MAX = 600, FILE_MAX = 50 * 1024 * 1024;   // FILE_MAX = the Bot API upload limit
+function keepFile(board, id, src) {
+  const st = fs.statSync(src); if (!st.isFile()) throw new Error(`--file: ${src} is not a file`); if (st.size > FILE_MAX) throw new Error(`--file: ${src} is over 50 MB (Telegram's limit)`);
+  const dir = path.join(path.dirname(board), 'todo-files'); fs.mkdirSync(dir, { recursive: true });
+  const dst = path.join(dir, `${id}-${path.basename(src).replace(/[^\w.-]/g, '_')}`); fs.copyFileSync(src, dst); return dst;
 }
 // 'done' / 'dismiss' close an open task (an optional comment / reason rides along); 'comment' needs text and leaves the task open;
 // 'reopen' puts a done or dismissed task back on the open list. 'approve' / 'reject' close any task with that outcome (the user's yes/no, also on regular tasks);
@@ -147,12 +154,19 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === fs.realpathSync(proces
       const flag = (n) => { const i = rest.indexOf(n); if (i < 0) return null; const v = rest[i + 1]; rest.splice(i, 2); return v ?? ''; };
       const approve = rest.includes('--approve'); if (approve) rest.splice(rest.indexOf('--approve'), 1);   // the user's yes/no before an outward step
       const agent = rest.includes('--agent'); if (agent) rest.splice(rest.indexOf('--agent'), 1);   // a reminder for the seat itself: at --due the console sends it into this conversation, the user is not notified
-      const dueRaw = flag('--due'), check = flag('--check'), due = dueRaw === null ? null : parseDue(dueRaw);
+      const dueRaw = flag('--due'), check = flag('--check'), due = dueRaw === null ? null : parseDue(dueRaw), att = { file: flag('--file'), link: flag('--link') };
       if (check === '') die('--check needs a command');
       if (approve && check) die('--approve and --check do not mix: only the user closes an approval');
       if (agent && (approve || check)) die('--agent is a reminder for this conversation: no --approve or --check');
       if (agent && !process.env.SEAT_CONV) die('--agent needs the conversation to remind (SEAT_CONV)');
-      process.stdout.write(addTodo(file, process.env.SEAT_CONV || null, rest.join(' '), due, check, approve ? 'approval' : agent ? 'agent' : null, process.env.SEAT_MULTI || null) + '\n');
+      if (att.file === '' || att.link === '') die('--file needs a path, --link a url');
+      if (att.link && !/^https?:\/\/\S+$/.test(att.link)) die('--link must be an http(s) url');
+      if (att.file) { att.file = path.resolve(att.file); if (!fs.existsSync(att.file)) die(`--file: ${att.file} does not exist`); }
+      if (agent && (att.file || att.link)) die('--file / --link are for the user: not with --agent');
+      // approvals used to reach the user cut mid-sentence. Never truncate: the card is a short summary, the full list goes in --file / --link.
+      const len = rest.join(' ').trim().length;
+      if (len > WHAT_MAX) die(`the text is ${len} characters, the card holds ${WHAT_MAX}. Put the full content in a file and pass --file <path> (or --link <url>), and keep the card text a short summary of what they approve`);
+      process.stdout.write(addTodo(file, process.env.SEAT_CONV || null, rest.join(' '), due, check, approve ? 'approval' : agent ? 'agent' : null, process.env.SEAT_MULTI || null, null, att) + '\n');
     } else if (cmd === 'handoff') {   // the card the user sees names both ends; the full text rides on the add line and is delivered only after their Approve
       const [target, ...words] = rest, text = words.join(' ').trim(), from = process.env.SEAT_CONV;
       if (!from) die('handoff needs the sending conversation (SEAT_CONV)');
@@ -176,6 +190,6 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === fs.realpathSync(proces
       }
       markTodo(file, id, cmd, why.join(' '), {});
       process.stdout.write('ok\n');
-    } else die('usage: add "<what the user has to do, where, why>" [--due +2h | 2026-11-24T10:00] [--check "<command that exits 0 when done>"] [--approve = a yes/no for the user, closes only with their Approve/Reject] [--agent = a reminder for this conversation itself at --due, not for the user] | handoff <console | project:<name> | dir:<path> | <conversation id>> "<request>" | done <id> "<how verified>" | dismiss <id> "<why>"');
+    } else die('usage: add "<what the user has to do, where, why>" [--due +2h | 2026-11-24T10:00] [--check "<command that exits 0 when done>"] [--approve = a yes/no for the user, closes only with their Approve/Reject] [--agent = a reminder for this conversation itself at --due, not for the user] [--file <path> | --link <url> = the full content (list, drafts) the user opens on the phone; the text itself max 600 chars] | handoff <console | project:<name> | dir:<path> | <conversation id>> "<request>" | done <id> "<how verified>" | dismiss <id> "<why>"');
   } catch (e) { die(e.message); }
 }
