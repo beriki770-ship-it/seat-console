@@ -316,6 +316,8 @@
   "projects.confirmApprove": "Lancer toutes les tâches maintenant, chacune sur le siège attribué à sa discipline ?",
   "projects.confirmCancel": "Annuler ce projet ? Rien de nouveau ne démarre ; les conversations en cours continuent jusqu’à ce que vous les arrêtiez.",
   "projects.runAgain": "Relancer",
+  "projects.skip": "Ignorer",
+  "projects.skipWhy": "Ignorer {task} ? Elle est fermée comme plus nécessaire et le projet continue sans elle. Une courte raison (facultatif) :",
   "projects.confirmRunAgain": "Relancer {task} ? Sa note est mise de côté, elle repart dans une nouvelle conversation et l’intégration est refaite ensuite.",
   "projects.addTask": "Ajouter une tâche",
   "projects.taskTitlePh": "Titre de la tâche",
@@ -339,6 +341,7 @@
   "mstatus.verifying": "vérification",
   "mstatus.review": "en relecture",
   "mstatus.needs-you": "besoin de vous",
+  "mstatus.skipped": "ignorée",
 
   "set.title": "Réglages",
   "set.subtitle": "Ce qui est configuré sur cet ordinateur et ce qui est activé.",

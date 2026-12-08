@@ -310,6 +310,8 @@
   "projects.confirmApprove": "Jetzt alle Aufgaben starten, jede auf dem Seat ihrer Disziplin?",
   "projects.confirmCancel": "Dieses Projekt abbrechen? Nichts Neues startet; laufende Unterhaltungen laufen weiter, bis du sie stoppst.",
   "projects.runAgain": "Erneut ausführen",
+  "projects.skip": "Überspringen",
+  "projects.skipWhy": "{task} überspringen? Die Aufgabe wird als nicht mehr nötig geschlossen und das Projekt läuft ohne sie weiter. Kurzer Grund (optional):",
   "projects.confirmRunAgain": "{task} erneut ausführen? Die Notiz wird beiseitegelegt, die Aufgabe startet in einer neuen Unterhaltung und die Integration läuft danach erneut.",
   "projects.addTask": "Aufgabe hinzufügen",
   "projects.taskTitlePh": "Titel der Aufgabe",
@@ -333,6 +335,7 @@
   "mstatus.verifying": "wird geprüft",
   "mstatus.review": "in Review",
   "mstatus.needs-you": "braucht dich",
+  "mstatus.skipped": "übersprungen",
 
   "set.title": "Einstellungen",
   "set.subtitle": "Was auf diesem Computer eingerichtet und was eingeschaltet ist.",

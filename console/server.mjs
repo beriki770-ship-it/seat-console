@@ -2035,11 +2035,12 @@ async function handler(req, res) {
         } catch (e) { return json(res, 502, { error: String(e.message || e) }); }
         } finally { resetBusy.delete(seat); }
       }
-      if (url.pathname === '/api/multi') {   // multi-sided project: create (name, brief, dir, owner) | approve (id) | retry (id, task) | add (id, title, discipline, brief, deps, check)
+      if (url.pathname === '/api/multi') {   // multi-sided project: create (name, brief, dir, owner) | approve (id) | retry (id, task) | add (id, title, discipline, brief, deps, check) | skip (id, task, why)
         try {
           const p = b.action === 'create' ? multiOn().create({ name: b.name, brief: b.brief, dir: b.dir, owner: b.owner || undefined })
             : b.action === 'approve' ? multi.approve(String(b.id)) : b.action === 'cancel' ? multi.cancel(String(b.id)) : b.action === 'retry' ? multi.retry(String(b.id), b.task ? String(b.task) : undefined)
-            : b.action === 'add' ? multi.addTask(String(b.id), { id: b.task, title: b.title, discipline: b.discipline, brief: b.brief, deps: b.deps, check: b.check }) : null;
+            : b.action === 'add' ? multi.addTask(String(b.id), { id: b.task, title: b.title, discipline: b.discipline, brief: b.brief, deps: b.deps, check: b.check })
+            : b.action === 'skip' ? multi.skip(String(b.id), String(b.task), b.why) : null;
           if (!p) return json(res, 400, { error: 'unknown action' });
           return json(res, 200, { ok: true, id: p.id });
         } catch (e) { return json(res, 400, { error: String(e.message || e) }); }

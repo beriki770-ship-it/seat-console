@@ -304,6 +304,8 @@
   "projects.confirmApprove": "现在启动所有任务，每个任务在其分工固定的席位上运行？",
   "projects.confirmCancel": "取消此项目？不会再启动新任务；正在运行的对话会继续，直到你停止它们。",
   "projects.runAgain": "再次运行",
+  "projects.skip": "跳过",
+  "projects.skipWhy": "跳过 {task}？它将作为不再需要的任务关闭，项目在没有它的情况下继续。简短原因（可选）：",
   "projects.confirmRunAgain": "再次运行 {task}？它的说明会另存，任务在新对话中开始，之后会重新进行集成。",
   "projects.addTask": "添加任务",
   "projects.taskTitlePh": "任务标题",
@@ -327,6 +329,7 @@
   "mstatus.verifying": "验证中",
   "mstatus.review": "审核中",
   "mstatus.needs-you": "需要你处理",
+  "mstatus.skipped": "已跳过",
 
   "set.title": "设置",
   "set.subtitle": "这台电脑上已设置了什么、开启了什么。",

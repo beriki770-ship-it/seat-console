@@ -304,6 +304,8 @@
   "projects.confirmApprove": "지금 모든 작업을 시작할까요? 각 작업은 해당 분야에 고정된 시트에서 실행돼요.",
   "projects.confirmCancel": "이 프로젝트를 취소할까요? 새로 시작되는 작업은 없고, 실행 중인 대화는 직접 중지할 때까지 계속돼요.",
   "projects.runAgain": "다시 실행",
+  "projects.skip": "건너뛰기",
+  "projects.skipWhy": "{task}을(를) 건너뛸까요? 더 이상 필요 없는 작업으로 닫히고 프로젝트는 그 없이 계속됩니다. 짧은 이유(선택):",
   "projects.confirmRunAgain": "{task}을(를) 다시 실행할까요? 메모는 따로 보관되고 새 대화에서 시작하며, 그 뒤에 통합이 다시 실행됩니다.",
   "projects.addTask": "작업 추가",
   "projects.taskTitlePh": "작업 제목",
@@ -327,6 +329,7 @@
   "mstatus.verifying": "검증 중",
   "mstatus.review": "검토 중",
   "mstatus.needs-you": "확인 필요",
+  "mstatus.skipped": "건너뜀",
 
   "set.title": "설정",
   "set.subtitle": "이 컴퓨터에 무엇이 설정되어 있고 무엇이 켜져 있는지 보여줘요.",

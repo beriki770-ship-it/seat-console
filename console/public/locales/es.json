@@ -316,6 +316,8 @@
   "projects.confirmApprove": "¿Iniciar todas las tareas ahora, cada una en el puesto fijado para su disciplina?",
   "projects.confirmCancel": "¿Cancelar este proyecto? No se inicia nada nuevo; las conversaciones en curso siguen hasta que las detengas.",
   "projects.runAgain": "Ejecutar de nuevo",
+  "projects.skip": "Omitir",
+  "projects.skipWhy": "¿Omitir {task}? Se cierra como ya no necesaria y el proyecto sigue sin ella. Un motivo breve (opcional):",
   "projects.confirmRunAgain": "¿Ejecutar {task} de nuevo? Su nota se guarda aparte, empieza en una conversación nueva y la integración se repite después.",
   "projects.addTask": "Añadir tarea",
   "projects.taskTitlePh": "Título de la tarea",
@@ -339,6 +341,7 @@
   "mstatus.verifying": "verificando",
   "mstatus.review": "en revisión",
   "mstatus.needs-you": "te necesita",
+  "mstatus.skipped": "omitida",
 
   "set.title": "Ajustes",
   "set.subtitle": "Qué está configurado en este equipo y qué está activado.",

@@ -316,6 +316,8 @@
   "projects.confirmApprove": "Avviare ora tutti i compiti, ognuno sulla postazione assegnata alla sua disciplina?",
   "projects.confirmCancel": "Annullare questo progetto? Non parte nulla di nuovo; le conversazioni in corso continuano finché non le fermi.",
   "projects.runAgain": "Esegui di nuovo",
+  "projects.skip": "Salta",
+  "projects.skipWhy": "Saltare {task}? Viene chiusa come non più necessaria e il progetto prosegue senza. Un breve motivo (facoltativo):",
   "projects.confirmRunAgain": "Eseguire di nuovo {task}? La sua nota viene messa da parte, riparte in una nuova conversazione e poi l’integrazione viene rifatta.",
   "projects.addTask": "Aggiungi attività",
   "projects.taskTitlePh": "Titolo dell’attività",
@@ -339,6 +341,7 @@
   "mstatus.verifying": "in verifica",
   "mstatus.review": "in revisione",
   "mstatus.needs-you": "serve il tuo intervento",
+  "mstatus.skipped": "saltata",
 
   "set.title": "Impostazioni",
   "set.subtitle": "Cosa è configurato su questo computer e cosa è attivo.",

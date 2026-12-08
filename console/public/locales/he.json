@@ -316,6 +316,8 @@
   "projects.confirmApprove": "להתחיל את כל המשימות עכשיו, כל אחת על המושב הקבוע של התחום שלה?",
   "projects.confirmCancel": "לבטל את הפרויקט? שום דבר חדש לא יתחיל; שיחות שרצות ימשיכו לרוץ עד שעוצרים אותן.",
   "projects.runAgain": "להריץ שוב",
+  "projects.skip": "לדלג",
+  "projects.skipWhy": "לדלג על {task}? המשימה נסגרת כי היא כבר לא נחוצה, והפרויקט ממשיך בלעדיה. סיבה קצרה (לא חובה):",
   "projects.confirmRunAgain": "להריץ שוב את {task}? ההערה שלה נשמרת בצד, היא מתחילה בשיחה חדשה, והאינטגרציה רצה שוב אחריה.",
   "projects.addTask": "הוספת משימה",
   "projects.taskTitlePh": "שם המשימה",
@@ -339,6 +341,7 @@
   "mstatus.verifying": "בבדיקה",
   "mstatus.review": "בביקורת",
   "mstatus.needs-you": "צריך אותך",
+  "mstatus.skipped": "דולגה",
 
   "set.title": "הגדרות",
   "set.subtitle": "מה מוגדר במחשב הזה ומה מופעל.",

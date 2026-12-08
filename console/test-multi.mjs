@@ -454,6 +454,52 @@ assert.ok(!m.view()[0].brief && !m.view()[0].tasks.some((t) => t.brief), 'view s
   assert.equal(asked(q6).length, tn0 + 1); assert.match(asked(q6).at(-1).todo, /reviewer could not run/); assert.match(asked(q6).at(-1).text, /busy .*reviewer could not run/); assert.equal(todos.length, 0, 'never a board task while there is a planner');
   E.m.cancel(q6.id);
 
+  // ONE task that is no longer relevant is SKIPPED (not the project): dependents start, the integration runs with all the
+  // others done and is told why; a late settle of its conversation or reviewer changes nothing; its board task closes; Run again / redo reopen it
+  { const K = mk({}, vmap, 'k');
+    const qk = K.m.create({ name: 'Skip One', brief: 'b' }); await K.m.tick();
+    fs.writeFileSync(path.join(qk.dir, '.multi', 'plan.json'), JSON.stringify({ tasks: [{ id: 'a', discipline: 'copy', brief: 'x' }, { id: 'dns', discipline: 'backend', brief: 'y' }, { id: 'after', discipline: 'copy', brief: 'z', deps: ['dns'] }, { id: 'rev', discipline: 'copy', brief: 'r' }, { id: 'stop', discipline: 'backend', brief: 's' }] }));
+    K.m.settled(convs3[qk.planConv], {}); K.m.approve(qk.id); await K.m.tick();
+    const [a, dns, after, rev, stop] = qk.tasks;
+    assert.equal(dns.status, 'running'); assert.ok(!after.conv, 'after waits for dns');
+    assert.throws(() => K.m.skip(qk.id, 'zz'), /unknown task/);
+    K.m.skip(qk.id, 'dns', 'the chosen design made it redundant'); assert.equal(dns.status, 'skipped'); assert.equal(dns.skipWhy, 'the chosen design made it redundant'); assert.ok(dns.skippedAt);
+    await until(() => after.conv, 'a skipped dep counts as finished');
+    const toAfter = K.sends.find((x) => /YOUR TASK: after:/.test(x.text)).text;
+    assert.match(toAfter, /Skipped tasks[\s\S]*dns \(dns\): the chosen design made it redundant/); assert.ok(!/out\/dns\.md/.test(toAfter), 'no input expected from a skipped task');
+    out(qk, 'dns'); K.m.settled(convs3[dns.conv], {}); K.m.settled(convs3[dns.conv], { error: 'boom' }); assert.equal(dns.status, 'skipped', 'its late turn changes nothing');
+    assert.throws(() => K.m.skip(qk.id, 'dns'), /task is skipped/);
+    // skipped while its reviewer works: the reviewer's late PASS does not make it done
+    out(qk, 'rev'); K.m.settled(convs3[rev.conv], {}); await until(() => rev.reviewConv, 'rev reviewer');
+    const rr = rev.reviewConv; verdict(qk, rev, { verdict: 'PASS' }); K.m.skip(qk.id, 'rev', ''); assert.equal(rev.reviewConv, null);
+    K.m.settled(convs3[rr], {}); assert.equal(rev.status, 'skipped', 'a late reviewer settle changes nothing'); assert.equal(rev.skipWhy, '');
+    // needs-you with a board task (no planner -> the old board path): skipping it closes the board task
+    const pc = qk.planConv; qk.planConv = null;
+    out(qk, 'stop'); K.m.settled(convs3[stop.conv], {}); await until(() => stop.reviewConv, 'stop reviewer');
+    for (let i = 0; i <= 2; i++) { const rv = stop.reviewConv; K.m.settled(convs3[rv], { error: 'overloaded' }); if (i < 2) await until(() => stop.reviewConv && stop.reviewConv !== rv, 'stop reviewer ' + i); }
+    assert.equal(stop.status, 'needs-you'); const sid = stop.beriTodo; assert.ok(sid);
+    K.m.skip(qk.id, 'stop', 'DNS can never pass'); assert.ok(closed.includes(sid), 'its board task closed'); assert.equal(stop.beriTodo, undefined);
+    qk.planConv = pc;
+    for (const t of [a, after]) { out(qk, t.id); K.m.settled(convs3[t.conv], {}); await until(() => t.reviewConv, t.id + ' reviewer'); verdict(qk, t, { verdict: 'PASS' }); K.m.settled(convs3[t.reviewConv], {}); }
+    await until(() => qk.status === 'integrating' && qk.integrateSent, 'all others done + skipped -> integration');
+    const integ = K.sends.findLast((x) => /INTEGRATION/.test(x.text)).text; assert.match(integ, /dns \(dns\): the chosen design[\s\S]*stop \(stop\): DNS can never pass/, 'the integration knows what was skipped and why');
+    fs.writeFileSync(path.join(qk.dir, '.multi', 'out', '_integration.md'), 'ok'); K.m.settled(convs3[qk.integrateConv], {}); assert.equal(qk.status, 'done');
+    // Run again on a skipped task: reopened like a done one, fresh conversation, the project runs again
+    const d1 = dns.conv; K.m.retry(qk.id, 'dns'); assert.equal(qk.status, 'running'); assert.equal(dns.skipWhy, undefined);
+    await until(() => dns.conv && dns.conv !== d1 && dns.status === 'running', 'skipped task reopens in a fresh conversation');
+    // the planner: {"action":"skip"} closes a task; a done / unknown task and text for a skipped task go back to it
+    const planC = convs3[qk.planConv]; planC.multi = { pid: qk.id, task: 'plan' };
+    assert.match(K.m.routeNote(planC), /"action":"skip"/);
+    const s0 = K.sends.length;
+    fs.writeFileSync(path.join(qk.dir, '.multi', 'route.json'), JSON.stringify([{ action: 'skip', task: 'dns', why: 'superseded again' }, { action: 'skip', task: 'a' }, { action: 'skip', task: 'zz' }, { task: 'rev', text: 'hi' }]));
+    K.m.settled(planC, {}); assert.equal(dns.status, 'skipped'); assert.equal(dns.skipWhy, 'superseded again');
+    const back = K.sends.slice(s0).find((x) => x.conversationId === qk.planConv); assert.ok(back, 'errors go back to the planner');
+    assert.match(back.text, /skip "a": task is done/); assert.match(back.text, /skip "zz": unknown task/); assert.match(back.text, /rev: it is skipped/);
+    await until(() => qk.status === 'integrating', 'skip via route.json lets the project integrate again');
+    fs.writeFileSync(path.join(qk.dir, '.multi', 'route.json'), JSON.stringify([{ action: 'redo', task: 'rev' }])); K.m.settled(planC, {});
+    assert.equal(qk.status, 'running'); assert.notEqual(rev.status, 'skipped', 'redo reopens a skipped task');
+    K.m.cancel(qk.id); }
+
   if (process.platform !== 'win32') {
     // the check's exit decides even when it leaves a child behind (`sleep 30 &` keeps the pipes open); that child is killed with its group.
     // A check left running by an earlier console instance (its pid file) is killed before the check starts again.

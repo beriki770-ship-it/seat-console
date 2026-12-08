@@ -334,6 +334,8 @@
   "projects.confirmApprove": "بدء كل المهام الآن، كل واحدة على المقعد الثابت لتخصصها؟",
   "projects.confirmCancel": "إلغاء هذا المشروع؟ لن يبدأ شيء جديد؛ المحادثات الجارية تستمر حتى توقفها.",
   "projects.runAgain": "تشغيل مرة أخرى",
+  "projects.skip": "تخطٍّ",
+  "projects.skipWhy": "تخطي {task}؟ تُغلق المهمة لأنها لم تعد لازمة ويستمر المشروع بدونها. سبب قصير (اختياري):",
   "projects.confirmRunAgain": "تشغيل {task} مرة أخرى؟ تُحفظ ملاحظتها جانبًا، وتبدأ في محادثة جديدة، ثم يُعاد التكامل بعدها.",
   "projects.addTask": "إضافة مهمة",
   "projects.taskTitlePh": "عنوان المهمة",
@@ -357,6 +359,7 @@
   "mstatus.verifying": "قيد التحقق",
   "mstatus.review": "قيد المراجعة",
   "mstatus.needs-you": "يحتاج إليك",
+  "mstatus.skipped": "تم تخطيها",
 
   "set.title": "الإعدادات",
   "set.subtitle": "ما هو مُعدّ على هذا الكمبيوتر وما هو مفعّل.",

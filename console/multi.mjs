@@ -103,6 +103,9 @@ Then end your reply with a 3-line summary of the plan. The user approves it befo
 
 export const planFixPrompt = (err) => `The console could not use .multi/plan.json: ${err}\nFix .multi/plan.json (and PLAN.md if needed) and reply with a short summary. Do not build anything yet.`;
 
+// Tasks closed with skip() (superseded by a decision, or blocked forever by an outside system): whoever comes after them must not expect their output.
+const skippedNote = (list) => list.length ? `\nSkipped tasks (closed as no longer needed; they produce NO output, do not wait for it or look for it):\n${list.map((x) => `- ${x.id} (${x.title}): ${x.skipWhy || 'no reason given'}`).join('\n')}\n` : '';
+
 export const taskPrompt = (p, t) => `You are one seat in the multi-sided project "${p.name}". Other seats work on the other tasks in parallel.
 
 Project folder: ${p.dir}
@@ -111,7 +114,7 @@ ${p.brief}
 
 YOUR TASK: ${t.id}: ${t.title} (discipline: ${t.discipline})
 ${t.brief}
-${t.deps.length ? `\nInputs: these tasks are done, read their notes first: ${t.deps.map((d) => path.join('.multi', 'out', d + '.md')).join(', ')}\n` : ''}${t.fresh ? `\nThis task already ran in an earlier conversation that grew too long and was closed to save quota. Do NOT start over: read ${path.join('.multi', 'out', t.id + '.progress.md')} and what is already on disk, then continue from there.\n` : ''}
+${((ins) => ins.length ? `\nInputs: these tasks are done, read their notes first: ${ins.map((d) => path.join('.multi', 'out', d + '.md')).join(', ')}\n` : '')(t.deps.filter((d) => p.tasks.find((x) => x.id === d)?.status !== 'skipped'))}${skippedNote(p.tasks.filter((x) => x.status === 'skipped' && t.deps.includes(x.id)))}${t.fresh ? `\nThis task already ran in an earlier conversation that grew too long and was closed to save quota. Do NOT start over: read ${path.join('.multi', 'out', t.id + '.progress.md')} and what is already on disk, then continue from there.\n` : ''}
 Token budget (the usage limit is shared, keep this conversation SHORT):
 - Hand heavy reading, searching and long command output to subagents and take back only their short conclusion; never paste big files or logs into this conversation.
 - Work in few, large steps; no exploratory chatter, no re-reading files you already know.
@@ -166,7 +169,7 @@ Its full report: ${report} and the files it names. The user's decisions in docs/
 Fix on disk every point that belongs to YOUR task ${d.id} (${d.title}) and leave the other tasks' files alone. Re-check your fixes yourself. When finished, end your turn with one line: which points you fixed, or "nothing of mine".`;
 
 export const integratePrompt = (p) => `All tasks of the multi-sided project "${p.name}" are done. You are the owner: run the final INTEGRATION and VERIFICATION.
-
+${skippedNote(p.tasks.filter((x) => x.status === 'skipped'))}
 Project folder: ${p.dir}
 Read PLAN.md and every note in .multi/out/. Fit the parts together, fix the seams, then verify the result the way PLAN.md says (run it, test it, look at it). Do not redo a task's work unless it is broken.
 Write .multi/out/_integration.md: what you changed, how it was verified (commands + results), what is still open. End your reply with STATUS / CHANGED / VERIFIED-BY / NOTES.`;
@@ -276,7 +279,7 @@ export function createMulti({ state, save, broadcast, deps }) {
       if (p.status === 'planning' && !p.planSent) {
         await dispatch(p, 'plan', p.owner, p.planConv ? planFixPrompt(p.error) : planPrompt(p, deps.map, deps.models?.() || {}), p.planConv, `[${p.name}] plan`, (c) => { p.planConv = c.id; p.planSent = true; });
       } else if (p.status === 'running') {
-        const done = new Set(p.tasks.filter((t) => t.status === 'done').map((t) => t.id));
+        const done = new Set(p.tasks.filter((t) => t.status === 'done' || t.status === 'skipped').map((t) => t.id));   // a skipped task counts as finished for its dependents and the integration
         if (done.size === p.tasks.length) { p.status = 'integrating'; p.integrateSent = false; persist(p); alert(p, false, 'every task passed, the integration starts', { notify: 'integrating' }); }
         for (const t of p.tasks) {
           if (t.status === 'verifying') {   // no check: straight to the reviewer in this same pass (a tick() from inside pass() would start a second pass)
@@ -356,7 +359,7 @@ export function createMulti({ state, save, broadcast, deps }) {
     if (t && t.fixFor && t.status === 'done' && c.id === t.conv) return ownerAnswered(p, t);   // an owner's turn on a gate's findings is over (an error or question too: the gate re-checks)
     if (t && t.routed && c.id === t.conv) { t.routed = undefined; if (t.status === 'done') { t.doneAt = Date.now(); persist(p); return; } }   // the user's own request via the planner: no changed-after-PASS warning
     if (t && t.status === 'done' && c.id === t.conv && !error) return changedAfterDone(p, t, turnAt);   // a finished task was asked for more
-    if (!t || ['done', 'verifying', 'review', 'needs-you'].includes(t.status)) return;   // verification owns the task now
+    if (!t || ['done', 'verifying', 'review', 'needs-you', 'skipped'].includes(t.status)) return;   // verification owns the task now; a skipped task's late turn changes nothing
     t.status = error ? 'error' : fs.existsSync(outFile(p, t.id)) ? 'verifying' : needsAnswer ? 'needs-answer' : 'stuck';
     t.error = error || undefined;
     // Token economy: a task that stopped unfinished in a conversation already past the threshold continues in a FRESH conversation on the
@@ -380,11 +383,12 @@ export function createMulti({ state, save, broadcast, deps }) {
     for (const r of Array.isArray(list) ? list : []) {
       // {"action":"add","task":{...}} = a new task (as the Add task form); {"action":"redo","task":id,"text"?} = Run again on a done task,
       // the text rides along with its fresh prompt (t.extra is read by the dispatch that retry's tick starts, so it goes in first).
-      if (r?.action === 'add' || r?.action === 'redo') {
+      if (r?.action === 'add' || r?.action === 'redo' || r?.action === 'skip') {
         try {
           if (r.action === 'add') addTask(p.id, r.task && typeof r.task === 'object' ? r.task : {});
+          else if (r.action === 'skip') skip(p.id, String(r.task), r.why);   // {"action":"skip","task":id,"why"} = a task that is obsolete or can never pass
           else {
-            const t = p.tasks.find((x) => x.id === r.task); if (!t) throw new Error('unknown task'); if (t.status !== 'done') throw new Error('task is ' + t.status + ', only a done task is redone');
+            const t = p.tasks.find((x) => x.id === r.task); if (!t) throw new Error('unknown task'); if (t.status !== 'done' && t.status !== 'skipped') throw new Error('task is ' + t.status + ', only a done task is redone');
             const text = String(r.text || '').trim(), had = t.extra; if (text) (t.extra ||= []).push(text);
             try { retry(p.id, t.id); } catch (e) { t.extra = had; throw e; }
           }
@@ -398,6 +402,7 @@ export function createMulti({ state, save, broadcast, deps }) {
       // A task that stopped on a question, an error or unfinished: the planner's answer is what it waited for, so it runs again with it (as Retry).
       // needs-you too (planners kept asking the user to press Retry): the planner restarts it with what must change, at most
       // PLANNER_RETRIES times per task, so a task that keeps failing still ends with the user instead of looping on tokens.
+      if (t.status === 'skipped') { errs.push(`${t.id}: it is skipped; a {"action":"redo"} entry reopens it`); continue; }   // queued text on a closed task would never be read
       if (t.status === 'needs-you' && (t.plannerRetries || 0) >= PLANNER_RETRIES) { errs.push(`${t.id}: you already restarted it ${PLANNER_RETRIES} times; now ask the user`); continue; }
       if (t.status === 'needs-you') {   // the failed note goes aside, so the task's OWN conversation does the fix (not a re-review of the same note)
         t.plannerRetries = (t.plannerRetries || 0) + 1;
@@ -420,6 +425,7 @@ export function createMulti({ state, save, broadcast, deps }) {
     return `\n\n[Console note, not written by the user: project "${p.name}" is ${p.status}. Tasks: ${p.tasks.map((t) => `${t.id} (${t.title}) -> ${t.seat}, ${t.status}`).join('; ')}.
 If this message asks for changes to the work, do NOT build anything yourself: write ${path.join(p.dir, '.multi', 'route.json')} = [{"task":"<task id>","text":"<a self-contained instruction for that task's seat>"}], one entry per task that must act (the user's decisions also go into docs/DECISIONS.md). When your turn ends the console delivers each entry into that task's own conversation.
 New work no task covers: an entry {"action":"add","task":{"title":"...","discipline":"<${Object.keys(deps.map).join('|')}>","brief":"<self-contained, as in plan.json>","deps":["<task ids>"],"check":"<optional shell command>"}}. A done task that must be redone from scratch: {"action":"redo","task":"<task id>","text":"<optional extra instructions>"}. Either reopens a finished project and its integration runs again.
+A task that is obsolete or impossible (superseded by a decision, blocked forever by an outside system): close it with {"action":"skip","task":"<task id>","why":"<short reason>"}, never leave it for the user; its dependents and the integration go on without it (redo reopens it).
 Board tasks of this project that are no longer needed (already handled, superseded): close them yourself with node "$SEAT_TODO_CLI" done|dismiss <id> "<why>"; never ask the user to tick them.
 Then tell the user in one short line which task got what. A question only: just answer.]`;
   }
@@ -455,7 +461,7 @@ Then tell the user in one short line which task got what. A question only: just 
   const eventsPrompt = (p, q) => `[Console: background update for project "${p.name}" (${p.status}). Its task conversations run in the background and the user does not see them; you are their only contact for this project.
 ${q.map((e) => `- ${new Date(e.at).toISOString().slice(11, 16)} UTC ${e.block ? '(needs action) ' : ''}${e.text}`).join('\n')}
 ${((b) => b.length ? `The user's open board tasks of this project: ${b.map((x) => `${x.id} "${x.what.replace(/\s+/g, ' ').slice(0, 80)}"`).join('; ')}\n` : '')(deps.board?.(p.id) || [])}
-Handle what you can yourself through .multi/route.json (see the note below): answer a task's question, give an errored or stuck task its next step, redo or add work. Ask the user in your reply ONLY what needs the user themselves: a decision, a login, money, a fact only they know (never ask them to press Retry: a {task, text} entry restarts a stopped task). Keep the reply short: one line per item, then their questions; nothing for them = one line.]` + routeNote({ multi: { pid: p.id, task: 'plan' } });
+Handle what you can yourself through .multi/route.json (see the note below): answer a task's question, give an errored or stuck task its next step, redo or add work, close a task that is obsolete or impossible with a skip entry (never leave it for the user). Ask the user in your reply ONLY what needs the user themselves: a decision, a login, money, a fact only they know (never ask them to press Retry: a {task, text} entry restarts a stopped task). Keep the reply short: one line per item, then their questions; nothing for them = one line.]` + routeNote({ multi: { pid: p.id, task: 'plan' } });
 
   // An owner task finished its turn on a gate's findings: its changes were asked for (no changed-after-PASS warning); when the last owner
   // has answered, the gate re-checks in its own conversation with the same findings.
@@ -580,9 +586,10 @@ Handle what you can yourself through .multi/route.json (see the note below): ans
     else if (taskId === 'integrate') { if (p.status !== 'integrate-error') throw new Error('the integration has not failed'); p.status = 'integrating'; p.integrateSent = false; }
     else {
       const t = p.tasks.find((x) => x.id === taskId); if (!t) throw new Error('unknown task');
-      if (p.status !== 'running' && !(t.status === 'done' && ['done', 'integrating', 'integrate-error'].includes(p.status))) throw new Error('the project is not running (' + p.status + ')');
+      if (p.status !== 'running' && !((t.status === 'done' || t.status === 'skipped') && ['done', 'integrating', 'integrate-error'].includes(p.status))) throw new Error('the project is not running (' + p.status + ')');
       // Reopen a finished task (Run again): its out file is kept as <id>.prev-<time>.md and the task goes back to its own seat in a fresh conversation.
-      if (t.status === 'done') {
+      if (t.status === 'done' || t.status === 'skipped') {   // a skipped task reopens the same way (Run again)
+        t.skipWhy = undefined; t.skippedAt = undefined;
         if (fs.existsSync(outFile(p, t.id))) fs.renameSync(outFile(p, t.id), outFile(p, `${t.id}.prev-${now()}`));
         if (t.conv) (t.prevConvs ||= []).push(t.conv);
         t.conv = null; t.status = 'pending'; t.error = undefined; t.fixFor = undefined; t.routed = undefined; t.attempts = 0; t.reviewTries = 0; t.fix = undefined; t.reviewConv = null;
@@ -609,6 +616,22 @@ Handle what you can yourself through .multi/route.json (see the note below): ans
     return p;
   }
 
+  // Close ONE task that is no longer relevant without cancelling the project (e.g. a design made redundant by the chosen
+  // direction, a DNS task that can never pass). Its conversation and reviewer are no longer followed (settled() ignores a skipped task).
+  function skip(id, taskId, why = '') {
+    const p = state.multi[id]; if (!p) throw new Error('unknown project');
+    const t = p.tasks.find((x) => x.id === taskId); if (!t) throw new Error('unknown task');
+    if (t.status === 'done' || t.status === 'skipped') throw new Error('task is ' + t.status);
+    if (p.status !== 'running') throw new Error('the project is not running (' + p.status + ')');   // plan-ready: approve() rebuilds the tasks from plan.json
+    if (t.beriTodo) { deps.todoClose?.(t.beriTodo, `Skipped: ${t.id} is no longer needed`); t.beriTodo = undefined; }
+    if (p.events?.length) p.events = p.events.filter((e) => e.task !== t.id);   // its queued "STOPPED" message to the planner is moot
+    t.status = 'skipped'; t.skipWhy = String(why || '').trim().slice(0, 500); t.skippedAt = now();
+    t.error = undefined; t.waitFix = undefined; t.fixFor = undefined; t.fix = undefined; t.reviewConv = null; t.extra = undefined; t.routed = undefined; t.waitUntil = 0;
+    deps.log?.(`[multi] ${p.id}/${t.id} skipped: ${t.skipWhy || '(no reason)'}`);
+    persist(p); tick();
+    return p;
+  }
+
   function cancel(id) {
     const p = state.multi[id]; if (!p) throw new Error('unknown project');
     if (p.status === 'done') throw new Error('the project is done');
@@ -617,5 +640,5 @@ Handle what you can yourself through .multi/route.json (see the note below): ans
   }
 
   const view = () => Object.values(state.multi).sort((a, b) => b.createdAt - a.createdAt).map(({ brief, ...p }) => ({ ...p, tasks: p.tasks.map(({ brief: _, fix: _f, ...t }) => ({ ...t, unknownActions: deps.unknownCount?.([t.conv, ...(t.prevConvs || [])]) || 0 })) }));
-  return { create, approve, addTask, retry, cancel, settled, tick, view, routeNote, find: (short) => Object.values(state.multi).find((p) => p.id.startsWith(short)) };
+  return { create, approve, addTask, retry, skip, cancel, settled, tick, view, routeNote, find: (short) => Object.values(state.multi).find((p) => p.id.startsWith(short)) };
 }

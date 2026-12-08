@@ -304,6 +304,8 @@
   "projects.confirmApprove": "Mulai semua tugas sekarang, masing-masing di seat yang ditetapkan untuk disiplinnya?",
   "projects.confirmCancel": "Batalkan proyek ini? Tidak ada yang baru dimulai; percakapan yang berjalan tetap berjalan sampai Anda menghentikannya.",
   "projects.runAgain": "Jalankan lagi",
+  "projects.skip": "Lewati",
+  "projects.skipWhy": "Lewati {task}? Tugas ditutup karena tidak diperlukan lagi dan proyek berlanjut tanpanya. Alasan singkat (opsional):",
   "projects.confirmRunAgain": "Jalankan {task} lagi? Catatannya disimpan terpisah, tugas dimulai di percakapan baru, lalu integrasi dijalankan lagi.",
   "projects.addTask": "Tambah tugas",
   "projects.taskTitlePh": "Judul tugas",
@@ -327,6 +329,7 @@
   "mstatus.verifying": "diverifikasi",
   "mstatus.review": "ditinjau",
   "mstatus.needs-you": "butuh Anda",
+  "mstatus.skipped": "dilewati",
 
   "set.title": "Pengaturan",
   "set.subtitle": "Apa yang terpasang di komputer ini dan apa yang aktif.",

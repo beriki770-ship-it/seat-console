@@ -304,6 +304,8 @@
   "projects.confirmApprove": "すべてのタスクを今すぐ開始しますか？各タスクは担当分野に固定されたシートで実行されます。",
   "projects.confirmCancel": "このプロジェクトを中止しますか？新しいものは開始されません。実行中の会話は停止するまで動き続けます。",
   "projects.runAgain": "もう一度実行",
+  "projects.skip": "スキップ",
+  "projects.skipWhy": "{task} をスキップしますか？不要になったものとして閉じ、プロジェクトはそれなしで進みます。短い理由（任意）:",
   "projects.confirmRunAgain": "{task} をもう一度実行しますか？メモは別に保存され、新しい会話で始まり、その後に統合がやり直されます。",
   "projects.addTask": "タスクを追加",
   "projects.taskTitlePh": "タスク名",
@@ -327,6 +329,7 @@
   "mstatus.verifying": "検証中",
   "mstatus.review": "レビュー中",
   "mstatus.needs-you": "対応が必要",
+  "mstatus.skipped": "スキップ済み",
 
   "set.title": "設定",
   "set.subtitle": "このコンピューターで設定済みのものと、オンになっているもの。",

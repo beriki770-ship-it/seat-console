@@ -310,6 +310,8 @@
   "projects.confirmApprove": "Start every task now, each on the seat fixed for its discipline?",
   "projects.confirmCancel": "Cancel this project? Nothing new starts; running conversations keep running until you stop them.",
   "projects.runAgain": "Run again",
+  "projects.skip": "Skip",
+  "projects.skipWhy": "Skip {task}? It is closed as no longer needed and the project goes on without it. A short reason (optional):",
   "projects.confirmRunAgain": "Run {task} again? Its note is kept aside, it starts in a fresh conversation, and the integration runs again after it.",
   "projects.addTask": "Add task",
   "projects.taskTitlePh": "Task title",
@@ -333,6 +335,7 @@
   "mstatus.verifying": "verifying",
   "mstatus.review": "in review",
   "mstatus.needs-you": "needs you",
+  "mstatus.skipped": "skipped",
 
   "set.title": "Settings",
   "set.subtitle": "What is set up on this computer and what is turned on.",
