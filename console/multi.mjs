@@ -303,7 +303,7 @@ export function createMulti({ state, save, broadcast, deps }) {
           // Open intents of the action journal (journal.mjs) ride along: the task's own conversation's and, for a fresh one, its predecessors'.
           // A failed verification (t.fix) goes back into the task's own conversation with the reasons; a fresh one gets the full task first.
           const text = (t.conv ? (t.fix ? fixPrompt(t) : retryPrompt(t)) : taskPrompt(p, t) + (t.fix ? '\n\n' + fixPrompt(t) : '')) + (t.extra?.length ? '\n\nThe user added later (via the planner):\n' + t.extra.map((x) => '- ' + x).join('\n') : '');
-          await dispatch(p, t.id, seat, withUnknown(text, deps.unknown?.(t.conv, t.prevConvs || []) || []), t.conv, `[${p.name}] ${t.title}`, (c) => { t.conv = c.id; t.status = 'running'; t.fix = undefined; t.extra = undefined; }, t.model);   // the model the planner chose for this task (from its own seat's list)
+          await dispatch(p, t.id, seat, withUnknown(text, deps.unknown?.(t.conv, t.prevConvs || []) || []), t.conv, `[${p.name}] ${t.title}`, (c) => { t.conv = c.id; if (t.status === 'skipped') return; t.status = 'running'; t.fix = undefined; t.extra = undefined; }, t.model);   // skipped while this send was in flight: it stays skipped   // the model the planner chose for this task (from its own seat's list)
         }
       }
       if (p.status === 'integrating' && !p.integrateSent) {
@@ -427,6 +427,7 @@ If this message asks for changes to the work, do NOT build anything yourself: wr
 New work no task covers: an entry {"action":"add","task":{"title":"...","discipline":"<${Object.keys(deps.map).join('|')}>","brief":"<self-contained, as in plan.json>","deps":["<task ids>"],"check":"<optional shell command>"}}. A done task that must be redone from scratch: {"action":"redo","task":"<task id>","text":"<optional extra instructions>"}. Either reopens a finished project and its integration runs again.
 A task that is obsolete or impossible (superseded by a decision, blocked forever by an outside system): close it with {"action":"skip","task":"<task id>","why":"<short reason>"}, never leave it for the user; its dependents and the integration go on without it (redo reopens it).
 Board tasks of this project that are no longer needed (already handled, superseded): close them yourself with node "$SEAT_TODO_CLI" done|dismiss <id> "<why>"; never ask the user to tick them.
+A change that belongs OUTSIDE this project (the Seat Console itself, another project): node "$SEAT_TODO_CLI" handoff console|project:<name> "<self-contained request>" (the user approves, the console delivers it), never ask the user to forward it.
 Then tell the user in one short line which task got what. A question only: just answer.]`;
   }
 

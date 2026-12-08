@@ -201,7 +201,7 @@ assert.ok(!m.view()[0].brief && !m.view()[0].tasks.some((t) => t.brief), 'view s
   const mk = (st, mp, prefix) => { const io = { sends: [], k: 0, logs: [] }; io.m = createMulti({ state: st, save: () => {}, broadcast: () => {}, deps: {
     map: mp, owner, seats: SEATS, root, now: () => T0, windows: () => undefined, notify: () => {}, log: (l) => io.logs.push(l), todo: (w) => { todos.push(w); return 'td' + todos.length; }, todoClose: (id) => closed.push(id),
     working: (id) => !!io.busy?.has(id), checkEnv: () => ({ ...process.env, MULTI_CHECK_ENV: 'clean' }),   // the check gets the env the console hands it (server: cleanEnv)
-    send: async (b) => { const c = b.conversationId ? convs3[b.conversationId] : (convs3[prefix + ++io.k] = { id: prefix + io.k, seat: b.seat }); io.sends.push({ ...b, seat: c.seat }); return c; } } }); return io; };
+    send: async (b) => { if (io.hold) await io.hold(b); const c = b.conversationId ? convs3[b.conversationId] : (convs3[prefix + ++io.k] = { id: prefix + io.k, seat: b.seat }); io.sends.push({ ...b, seat: c.seat }); return c; } } }); return io; };
   const vmap = { copy: 'info', backend: 'dev', review: 'ops' };   // the reviewer seat differs from the owner (dev) and every task seat
   const st3 = {}, A = mk(st3, vmap, 'v');
   const q3 = A.m.create({ name: 'Verify', brief: 'b' }); await A.m.tick();
@@ -499,6 +499,16 @@ assert.ok(!m.view()[0].brief && !m.view()[0].tasks.some((t) => t.brief), 'view s
     fs.writeFileSync(path.join(qk.dir, '.multi', 'route.json'), JSON.stringify([{ action: 'redo', task: 'rev' }])); K.m.settled(planC, {});
     assert.equal(qk.status, 'running'); assert.notEqual(rev.status, 'skipped', 'redo reopens a skipped task');
     K.m.cancel(qk.id); }
+  // skipped while its dispatch send is still in flight: the send's late callback must not set it back to running (gap of 8a38925)
+  { const H = mk({}, vmap, 'h'); let release, inFlight = false; const gate = new Promise((r) => (release = r));
+    const qh = H.m.create({ name: 'Skip In Flight', brief: 'b' }); await H.m.tick();
+    fs.writeFileSync(path.join(qh.dir, '.multi', 'plan.json'), JSON.stringify({ tasks: [{ id: 'slow', discipline: 'copy', brief: 'x' }, { id: 'b', discipline: 'backend', brief: 'y' }] }));
+    H.m.settled(convs3[qh.planConv], {});
+    H.hold = (b) => { if (b.multi?.task === 'slow') { inFlight = true; return gate; } };
+    H.m.approve(qh.id); await until(() => inFlight, 'the send of slow is in flight');
+    const slow = qh.tasks[0]; H.m.skip(qh.id, 'slow', 'not needed'); release(); await H.m.tick();
+    assert.equal(slow.status, 'skipped', 'a late send callback keeps a skipped task skipped'); assert.ok(slow.conv, 'its conversation is still recorded (Run again continues there)');
+    H.m.cancel(qh.id); }
 
   if (process.platform !== 'win32') {
     // the check's exit decides even when it leaves a child behind (`sleep 30 &` keeps the pipes open); that child is killed with its group.

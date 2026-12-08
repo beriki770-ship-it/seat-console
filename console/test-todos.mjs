@@ -1,7 +1,7 @@
 // todos.mjs: add via the CLI (env SEAT_TODOS + SEAT_CONV), fold, comment keeps it open, done closes it once, torn line skipped.
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process'; import { fileURLToPath } from 'node:url';
-import { readTodos, addTodo, markTodo, parseDue, DEFAULT_DUE_MS } from './todos.mjs';
+import { readTodos, addTodo, markTodo, parseDue, DEFAULT_DUE_MS, resolveHandoff } from './todos.mjs';
 const HERE = path.dirname(fileURLToPath(import.meta.url)), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'todos-')), f = path.join(dir, 'todos.jsonl');
 try {
   const id = execFileSync(process.execPath, [path.join(HERE, 'todos.mjs'), 'add', 'Open an account at example.com'], { env: { ...process.env, SEAT_TODOS: f, SEAT_CONV: 'conv-1' } }).toString().trim();
@@ -79,6 +79,28 @@ try {
   // a comment written from a Telegram reply carries src (the page tags it); the page's path (no opts) never does, nor any other kind
   const tgc = addTodo(f, 'c', 'telegram one'); markTodo(f, tgc, 'comment', 'from the phone', { src: 'telegram' }); markTodo(f, tgc, 'comment', 'from the page'); markTodo(f, tgc, 'done', 'x', { src: 'telegram' });
   assert.deepEqual(readTodos(f).find((k) => k.id === tgc).comments.map((c) => c.src || null), ['telegram', null, null]);
+  // handoff = a change for ANOTHER conversation, resolved at add time, an approval card carrying the full text
+  const CD = '/repo/seats', PD = '/p/cas', hs = { conversations: {
+    c1: { id: 'c1', seat: 'ops', cwd: CD, title: 'console work', updatedAt: 5 }, c2: { id: 'c2', seat: 'dev', cwd: CD, title: 'newer one', updatedAt: 9 }, old: { id: 'old', seat: 'ops', cwd: CD, archived: true, updatedAt: 99 },
+    pl: { id: 'pl', seat: 'ops', cwd: PD, title: '[CAS] plan', updatedAt: 1 }, cas: { id: 'cas', seat: 'studio', cwd: PD, title: 'cas chat', updatedAt: 7 }, lone: { id: 'lone', seat: 'info', cwd: '/p/lone', title: 'lone', updatedAt: 3 } },
+    multi: { aa11: { id: 'aa11', name: 'ClickAndSay', dir: PD, status: 'done', planConv: 'gone', createdAt: 1 }, bb22: { id: 'bb22', name: 'ClickAndSay', dir: PD, status: 'running', planConv: 'pl', createdAt: 2 }, aa12: { id: 'aa12', name: 'Other', dir: '/p/o', status: 'running', planConv: null, createdAt: 3 } } };
+  const rh = (tg, from = 'x') => resolveHandoff(tg, hs, { from, consoleDir: CD }).id;
+  assert.equal(rh('console'), 'c2', 'console: the newest live (not archived) conversation whose cwd is the repo');
+  assert.equal(rh('project:clickandsay'), 'pl', 'by name: the running, newest project\'s planner'); assert.equal(rh('project:bb'), 'pl', 'by id prefix');
+  assert.throws(() => rh('project:aa'), /matches 2 project ids/); assert.throws(() => rh('project:nope'), /no project named[\s\S]*ClickAndSay/);
+  assert.throws(() => rh('project:Other'), /has no plan conversation; no live conversation in \/p\/o/);
+  assert.equal(rh(`dir:${PD}`), 'pl'); assert.equal(rh('dir:/p/lone'), 'lone', 'no project: newest conversation with that cwd');
+  assert.throws(() => rh('dir:p/rel'), /absolute path/); assert.throws(() => rh('dir:/p/none'), /no live conversation in \/p\/none/);
+  assert.equal(rh('cas'), 'cas'); assert.throws(() => rh('zzz'), /no conversation with id "zzz"/); assert.throws(() => rh(''), /no target given/);
+  assert.throws(() => rh('console', 'c2'), /this conversation itself/); assert.throws(() => rh('pl', 'pl'), /itself/);
+  const hsf = path.join(dir, 'hs.json'); fs.writeFileSync(hsf, JSON.stringify(hs));
+  const hid = cli({ SEAT_CONV: 'cas', SEAT_STATE: hsf }, 'handoff', 'project:ClickAndSay', 'Add', 'a', 'pricing', 'page'.repeat(100));
+  assert.match(hid, /^[0-9a-f]{6} -> pl ops «\[CAS\] plan»/); x = readTodos(f).find((k) => k.id === hid.slice(0, 6));
+  assert.equal(x.kind, 'approval'); assert.equal(x.conv, 'cas'); assert.deepEqual(x.handoff, { from: 'cas', to: 'pl', text: 'Add a pricing ' + 'page'.repeat(100) });
+  assert.ok(x.what.startsWith('studio «cas chat» → ops «[CAS] plan»: Add a pricing page') && x.what.endsWith('…') && x.what.length < 360, x.what);
+  assert.throws(() => cli({ SEAT_CONV: 'pl', SEAT_STATE: hsf }, 'handoff', 'project:ClickAndSay', 'x'), refused(/itself/));
+  assert.throws(() => cli({ SEAT_CONV: 'cas', SEAT_STATE: hsf }, 'handoff', 'nowhere', 'x'), refused(/cannot resolve "nowhere"/));
+  assert.throws(() => cli({ SEAT_CONV: 'cas', SEAT_STATE: hsf }, 'handoff', 'console'), refused(/usage: handoff/));
   if (process.platform !== 'win32' && execFileSync('/bin/sh', ['-c', 'command -v ffmpeg || true']).toString().trim()) await telegramE2E(); else console.log('test-todos: SKIPPED the Telegram end-to-end part: Windows, or ffmpeg is not installed (the voice worker decodes with it)');
   console.log('test-todos: all passed');
 } finally { fs.rmSync(dir, { recursive: true, force: true }); }
@@ -161,6 +183,26 @@ async function telegramE2E() {
     addTodo(TF, BG, 'Pay the domain invoice for the project');
     await wait(() => calls.some((c) => c.method === 'sendMessage' && /Pay the domain invoice for the project/.test(c.body.text || '')));
     console.log('test-todos: background conversation quiet, its own board task still sent OK');
+    // handoff: Approve delivers the full text into the target ONCE with the prefix, the sender hears APPROVED + where it went; Reject delivers nothing
+    const tg2 = await req('POST', '/api/send', { seat: SEAT, text: 'target here', mode: 'auto', cwd: WORK }, TOKEN), TGT = JSON.parse(tg2.body).conversationId, tlog = path.join(DATA, 'logs', SEAT, TGT + '.jsonl');
+    await wait(() => fs.existsSync(tlog) && /echo: target here/.test(fs.readFileSync(tlog, 'utf8')));
+    const hx = addTodo(TF, conv, 'a → b: build the thing', null, null, 'approval', null, { from: conv, to: TGT, text: 'HANDOFF-BODY build the thing fully' });
+    assert.equal((await req('POST', '/api/todo', { id: hx, action: 'approve' }, TOKEN)).code, 200);
+    await wait(() => /\[Handoff from [^\]]*, approved by the user \d{4}-\d\d-\d\d \d\d:\d\d UTC\]\\nHANDOFF-BODY build the thing fully/.test(fs.readFileSync(tlog, 'utf8')));
+    await wait(() => new RegExp(`The user APPROVED: \\\\"a → b: build the thing\\\\"\\\\nDelivered to [^(]*\\(${TGT}\\)`).test(fs.readFileSync(log, 'utf8')));
+    assert.equal((await req('POST', '/api/todo', { id: hx, action: 'approve' }, TOKEN)).code, 400, 'a second Approve is refused');
+    markTodo(TF, hx, 'reopen'); assert.equal((await req('POST', '/api/todo', { id: hx, action: 'approve' }, TOKEN)).code, 200);
+    await wait(() => /Already delivered at/.test(fs.readFileSync(log, 'utf8'))); await sleep(500);
+    assert.equal(fs.readFileSync(tlog, 'utf8').split('\n').filter((l) => /"type":"console_user"[^\n]*HANDOFF-BODY/.test(l)).length, 1, 'delivered exactly once');
+    const hr = addTodo(TF, conv, 'a → b: rejected one', null, null, 'approval', null, { from: conv, to: TGT, text: 'REJECTED-BODY' });
+    assert.equal((await req('POST', '/api/todo', { id: hr, action: 'reject' }, TOKEN)).code, 200);
+    await wait(() => /The user REJECTED: \\"a → b: rejected one\\"/.test(fs.readFileSync(log, 'utf8'))); await sleep(500);
+    assert.ok(!/REJECTED-BODY/.test(fs.readFileSync(tlog, 'utf8')), 'a rejected handoff is not delivered');
+    const hf = addTodo(TF, conv, 'a → gone: x', null, null, 'approval', null, { from: conv, to: 'no-such-conv', text: 'LOST-BODY' });
+    assert.equal((await req('POST', '/api/todo', { id: hf, action: 'approve' }, TOKEN)).code, 200);
+    await wait(() => /DELIVERY FAILED to [^:]*: unknown conversation no-such-conv/.test(fs.readFileSync(log, 'utf8')));
+    assert.match(fs.readFileSync(path.join(DATA, 'server.log'), 'utf8'), /\[todos\] handoff [0-9a-f]{6} -> no-such- FAILED/);
+    console.log('test-todos: handoff approve -> delivered once, reject -> nothing, failure -> told OK');
   } catch (e) { try { console.log(fs.readFileSync(path.join(DATA, 'server.log'), 'utf8').slice(-3000)); console.log('getUpdates', calls.filter((c) => c.method === 'getUpdates').length, JSON.stringify(calls.filter((c) => c.method === 'getUpdates').slice(-2).map((c) => c.body))); console.log(JSON.stringify(calls.filter((c) => c.method !== 'getUpdates').map((c) => [c.method, c.body.text]).slice(-8))); } catch {} throw e; }
   finally { srv.kill(); api.close(); await sleep(300); fs.rmSync(WORK, { recursive: true, force: true }); if (OWN_SEATS) fs.rmSync(ROOT_SEATS, { force: true }); }
 }
