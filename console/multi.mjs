@@ -209,7 +209,7 @@ export const isBg = (c, projects) => !!c?.multi && c.multi.task !== 'plan' && !!
 export const BLOCK_MS = 60e3, ROUTINE_MS = 15 * 60e3;
 const RETRY_MS = 5 * 60e3;   // the plan conversation could not take the message (phone offline, a send error): try again after this
 
-// deps: { send({seat, conversationId, cwd, text, title}) -> conversation, windows(seat), map, owner, seats, root, notify(project, kind), log, now(),
+// deps: { send({seat, conversationId, cwd, text, title}) -> conversation, windows(seat), map, owner, seats, root, notify(project, kind), todo(what, pid) (the user's board), board(pid) (its open board tasks), log, now(),
 //         ctxPct(convId) -> % of its context window or null, freshAtPct() -> threshold (0 = never), todo(what) (the user's board), working(convId) -> a turn is running, checkEnv() (the clean env the seats get) }
 export function createMulti({ state, save, broadcast, deps }) {
   state.multi ||= {};
@@ -252,7 +252,7 @@ export function createMulti({ state, save, broadcast, deps }) {
     const t = key === 'plan' || key === 'integrate' ? p : p.tasks.find((x) => x.id === key.replace(/^review:/, ''));   // review:<id> = that task's reviewer
     if (until) { if (t.waitUntil !== until) { t.waitUntil = until; persist(p); } return; }   // seat at its limit: WAIT. Never another seat.
     try {
-      const c = await deps.send(conversationId ? { conversationId, text } : { seat, cwd: p.dir, text, title, ...(model ? { model } : {}) });
+      const c = await deps.send(conversationId ? { conversationId, text } : { seat, cwd: p.dir, text, title, multi: { pid: p.id, task: key }, ...(model ? { model } : {}) });   // multi: set before its first spawn (server.mjs: SEAT_MULTI env)
       c.multi = { pid: p.id, task: key };
       t.waitUntil = 0; t.sendError = undefined; onDone(c); persist(p);
     } catch (e) {
@@ -420,6 +420,7 @@ export function createMulti({ state, save, broadcast, deps }) {
     return `\n\n[Console note, not written by the user: project "${p.name}" is ${p.status}. Tasks: ${p.tasks.map((t) => `${t.id} (${t.title}) -> ${t.seat}, ${t.status}`).join('; ')}.
 If this message asks for changes to the work, do NOT build anything yourself: write ${path.join(p.dir, '.multi', 'route.json')} = [{"task":"<task id>","text":"<a self-contained instruction for that task's seat>"}], one entry per task that must act (the user's decisions also go into docs/DECISIONS.md). When your turn ends the console delivers each entry into that task's own conversation.
 New work no task covers: an entry {"action":"add","task":{"title":"...","discipline":"<${Object.keys(deps.map).join('|')}>","brief":"<self-contained, as in plan.json>","deps":["<task ids>"],"check":"<optional shell command>"}}. A done task that must be redone from scratch: {"action":"redo","task":"<task id>","text":"<optional extra instructions>"}. Either reopens a finished project and its integration runs again.
+Board tasks of this project that are no longer needed (already handled, superseded): close them yourself with node "$SEAT_TODO_CLI" done|dismiss <id> "<why>"; never ask the user to tick them.
 Then tell the user in one short line which task got what. A question only: just answer.]`;
   }
 
@@ -431,7 +432,7 @@ Then tell the user in one short line which task got what. A question only: just 
   }
   function fallback(p, { notify, todo, task } = {}) {
     if (notify) deps.notify?.(p, notify);
-    if (todo) { const id = deps.todo?.(todo), t = task && p.tasks.find((x) => x.id === task); if (t) { t.beriTodo = id; persist(p); } }
+    if (todo) { const id = deps.todo?.(todo, p.id), t = task && p.tasks.find((x) => x.id === task); if (t) { t.beriTodo = id; persist(p); } }
   }
   // ONE message into the plan conversation for everything queued; never into a running planner turn (it goes out after its settle).
   async function flushEvents(p) {
@@ -453,7 +454,7 @@ Then tell the user in one short line which task got what. A question only: just 
   }
   const eventsPrompt = (p, q) => `[Console: background update for project "${p.name}" (${p.status}). Its task conversations run in the background and the user does not see them; you are their only contact for this project.
 ${q.map((e) => `- ${new Date(e.at).toISOString().slice(11, 16)} UTC ${e.block ? '(needs action) ' : ''}${e.text}`).join('\n')}
-
+${((b) => b.length ? `The user's open board tasks of this project: ${b.map((x) => `${x.id} "${x.what.replace(/\s+/g, ' ').slice(0, 80)}"`).join('; ')}\n` : '')(deps.board?.(p.id) || [])}
 Handle what you can yourself through .multi/route.json (see the note below): answer a task's question, give an errored or stuck task its next step, redo or add work. Ask the user in your reply ONLY what needs the user themselves: a decision, a login, money, a fact only they know (never ask them to press Retry: a {task, text} entry restarts a stopped task). Keep the reply short: one line per item, then their questions; nothing for them = one line.]` + routeNote({ multi: { pid: p.id, task: 'plan' } });
 
   // An owner task finished its turn on a gate's findings: its changes were asked for (no changed-after-PASS warning); when the last owner

@@ -484,12 +484,14 @@ assert.ok(!m.view()[0].brief && !m.view()[0].tasks.some((t) => t.brief), 'view s
 }
 // ---- task/reviewer/integration conversations run in the background; the engine's events go to the PLANNER as one message ----
 {
-  let clock = T0; const cv = {}, sent = [], todos = [], closed = [], busy = new Set(); let k = 0;
+  let clock = T0; const cv = {}, sent = [], todos = [], tpids = [], closed = [], busy = new Set(); let k = 0;
   const B = createMulti({ state: {}, save: () => {}, broadcast: () => {}, deps: {
     map: { copy: 'info', backend: 'dev', review: 'ops' }, owner, seats: SEATS, root, now: () => clock, windows: () => undefined, log: () => {}, working: (id) => busy.has(id),
-    todo: (w) => { todos.push(w); return 'td' + todos.length; }, todoClose: (id) => closed.push(id), notify: () => {},
+    todo: (w, pid) => { todos.push(w); tpids.push(pid); return 'td' + todos.length; }, todoClose: (id) => closed.push(id), notify: () => {},
+    board: (pid) => pid === q?.id ? [{ id: 'e624ae', what: 'Stale review  of task a\n' + 'x'.repeat(200) }] : [],
     send: async (b) => { if (b.conversationId && !cv[b.conversationId]) throw new Error('unknown conversation'); const c = b.conversationId ? cv[b.conversationId] : (cv['b' + ++k] = { id: 'b' + k, seat: b.seat }); sent.push(b); return c; } } });
-  const q = B.create({ name: 'Bg', brief: 'b' }); await B.tick();
+  let q; q = B.create({ name: 'Bg', brief: 'b' }); await B.tick();
+  assert.deepEqual(sent[0].multi, { pid: q.id, task: 'plan' }, 'a new conversation knows its project before its first spawn (SEAT_MULTI env)');
   fs.writeFileSync(path.join(q.dir, '.multi', 'plan.json'), JSON.stringify({ tasks: [{ id: 'a', discipline: 'copy', brief: 'x' }, { id: 'b', discipline: 'backend', brief: 'y' }] }));
   B.settled(cv[q.planConv], {}); B.approve(q.id); await B.tick();
   const [ta, tb] = q.tasks, toPlanner = () => sent.filter((x) => x.conversationId === q.planConv);
@@ -504,6 +506,7 @@ assert.ok(!m.view()[0].brief && !m.view()[0].tasks.some((t) => t.brief), 'view s
   clock += BLOCK_MS; await B.tick(); await new Promise((r) => setImmediate(r));
   assert.equal(toPlanner().length, 1); assert.equal(todos.length, 0, 'the planner, not the board');
   const msg = toPlanner()[0].text; assert.match(msg, /a \(a\) is NEEDS-ANSWER[\s\S]*Which colour should the logo be\?/); assert.match(msg, /ONLY what needs the user/); assert.match(msg, /route\.json/);
+  assert.match(msg, /open board tasks of this project: e624ae "Stale review of task a x{57}"\n/, 'the planner gets the ids it may close'); assert.match(msg, /close them yourself with node "\$SEAT_TODO_CLI" done\|dismiss <id>/); assert.match(B.routeNote(cv[q.planConv]), /never ask the user to tick them/);
   assert.equal(q.events.length, 0); await B.tick(); assert.equal(toPlanner().length, 1, 'sent once');
   // the planner answers through route.json: the waiting task runs again in its own conversation with the answer
   const ac = ta.conv; fs.writeFileSync(path.join(q.dir, '.multi', 'route.json'), JSON.stringify([{ task: 'a', text: 'blue' }]));
@@ -529,7 +532,7 @@ assert.ok(!m.view()[0].brief && !m.view()[0].tasks.some((t) => t.brief), 'view s
   for (let i = 0; i < 3; i++) { const rv = tb.reviewConv; B.settled(cv[rv], { error: 'overloaded' }); await B.tick(); }
   assert.equal(tb.status, 'needs-you'); assert.equal(todos.length, 0);
   delete cv[q.planConv]; clock += BLOCK_MS; await B.tick(); await new Promise((r) => setImmediate(r));
-  assert.equal(q.planConv, null); assert.equal(todos.length, 1); assert.match(todos[0], /reviewer could not run/); assert.equal(tb.beriTodo, 'td1');
+  assert.equal(q.planConv, null); assert.equal(todos.length, 1); assert.match(todos[0], /reviewer could not run/); assert.equal(tb.beriTodo, 'td1'); assert.deepEqual(tpids, [q.id], 'a console-added board task carries the project id');
   B.retry(q.id, 'b'); assert.deepEqual(closed, ['td1'], 'Retry still closes the fallback board task');
   B.cancel(q.id);
 }

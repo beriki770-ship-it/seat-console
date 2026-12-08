@@ -47,6 +47,22 @@ try {
   const id5 = cli({ SEAT_CONV: 'cc' }, 'add', 'two words', '--check', 'test -f /nope', '--due', '+1h'); x = readTodos(f).find((k) => k.id === id5); assert.equal(x.check, 'test -f /nope'); assert.equal(x.what, 'two words');
   assert.throws(() => cli({ SEAT_CONV: 'other' }, 'done', id5, 'x')); assert.ok(!readTodos(f).find((k) => k.id === id5).doneAt);
   cli({ SEAT_CONV: 'cc' }, 'done', id5, 'file exists now'); x = readTodos(f).find((k) => k.id === id5); assert.ok(x.doneAt); assert.equal(x.comments[0].text, 'file exists now');
+  // a project's planner closes the board tasks of ITS project (pid on the add line; older ones via state.json), nobody else's
+  const sf = path.join(dir, 'state.json'); fs.writeFileSync(sf, JSON.stringify({ conversations: { t1: { multi: { pid: 'p1', task: 'a' } }, pl: { multi: { pid: 'p1', task: 'plan' } }, t2: { multi: { pid: 'p2', task: 'a' } } }, multi: { p1: { name: 'Alpha' }, p2: { name: 'Beta' } } }));
+  const planner = { SEAT_CONV: 'pl', SEAT_MULTI: 'p1', SEAT_MULTI_PLAN: 'p1', SEAT_STATE: sf }, refused = (re) => (e) => re.test(String(e.stderr));
+  const pv = cli({ SEAT_CONV: 't1', SEAT_MULTI: 'p1' }, 'add', 'Log in at X'); assert.equal(readTodos(f).find((k) => k.id === pv).pid, 'p1');
+  cli({ ...planner, SEAT_STATE: path.join(dir, 'missing.json') }, 'done', pv, 'handled by task a'); assert.ok(readTodos(f).find((k) => k.id === pv).doneAt, 'via pid, state not needed');
+  const lg = addTodo(f, 't1', 'legacy one, no pid'); cli(planner, 'dismiss', lg, 'superseded'); assert.ok(readTodos(f).find((k) => k.id === lg).dismissedAt, 'via the adding conversation in state.json');
+  const cn = addTodo(f, null, '🧩 Project Alpha: the reviewer of task a could not run'), cx = addTodo(f, null, '🧩 Project Alphabet: other one');
+  cli(planner, 'done', cn, 'retried'); assert.ok(readTodos(f).find((k) => k.id === cn).doneAt, 'console-added, by project name');
+  assert.throws(() => cli(planner, 'done', cx, 'x'), refused(/does not belong to project p1/));
+  const o1 = addTodo(f, 't2', 'project Beta task'), o2 = addTodo(f, null, 'p2 one', null, null, null, 'p2'), mine = addTodo(f, 't1', 'Alpha task');
+  assert.throws(() => cli(planner, 'dismiss', o1, 'x'), refused(/does not belong to project p1/)); assert.throws(() => cli(planner, 'dismiss', o2, 'x'), refused(/does not belong/));
+  assert.throws(() => cli({ ...planner, SEAT_CONV: 'pl2', SEAT_MULTI: 'p2', SEAT_MULTI_PLAN: 'p2' }, 'done', mine, 'x'), refused(/does not belong to project p2/), 'another project\'s planner');
+  assert.throws(() => cli({ SEAT_CONV: 't2', SEAT_MULTI: 'p1', SEAT_STATE: sf }, 'done', mine, 'x'), refused(/not added by this conversation$/m), 'a task conversation (not the planner)');
+  const apx = addTodo(f, 't1', 'Approve the send', null, null, 'approval', 'p1');
+  assert.throws(() => cli(planner, 'dismiss', apx, 'x'), refused(/answered only by the user/)); assert.throws(() => cli(planner, 'done', apx, 'x'), refused(/answered only by the user/));
+  assert.ok([o1, o2, mine, apx, cx].every((id) => { const k = readTodos(f).find((y) => y.id === id); return !k.doneAt && !k.dismissedAt; }), 'refused = unchanged');
   // approval task: approve / reject close it with an outcome, done is refused, seat CLI --approve
   const ap = addTodo(f, 'c', 'Send the mail to X', null, null, 'approval'), ap2 = addTodo(f, 'c', 'Publish Y', null, null, 'approval');
   x = readTodos(f).find((k) => k.id === ap); assert.equal(x.kind, 'approval');

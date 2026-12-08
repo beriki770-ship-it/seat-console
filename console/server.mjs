@@ -36,7 +36,7 @@ import { allowedDir, convProject, detectProject, gitInfo, handoffHead, newChatCw
 import { byProject, relatedFor } from './touched.mjs';
 import { createMulti, loadDisciplines, blockedUntil, isBg } from './multi.mjs';
 import { openIntents, settle as settleIntent, withUnknown, CLI_CMD as JOURNAL_CMD, CLI_PATH as JOURNAL_CLI } from './journal.mjs';
-import { readTodos, markTodo, addTodo, parseDue, checkTodos } from './todos.mjs';
+import { readTodos, markTodo, addTodo, parseDue, checkTodos, ofProject } from './todos.mjs';
 import { createIdeas, digestDue } from './ideas.mjs';
 import { readCodexAccount, consumeCodexReset, codexModels } from './agents/codex-account.mjs';
 import { createVoice, geminiTranscribe, VOICE_PY, VOICE_MODELS, VOICE_LANGS, SMART_MODELS, VOICE_MAX, VOICE_MAX_SEC } from './voice.mjs';
@@ -917,7 +917,8 @@ async function startProc(c) {
   // Idempotency first, journal second. Not for a remote: its claude runs there and cannot write this machine's journal. The CLI is named by its
   // absolute path (JOURNAL_CMD), so the same command works in bash, cmd and PowerShell; SEAT_JOURNAL (env) tells it which file is this conversation's.
   const JOURNAL_RULE = `Make external actions SAFE TO REPEAT whenever you can: deploy/upload with a sync or deploy script that can simply be re-run (rsync, an idempotent deploy script), and give one-shot publish scripts a guard (a state file that refuses a second post/send). Only for an external action that is NOT safe to repeat (sending an email or chat message, posting or commenting on a site, a payment, creating an issue/ticket, a non-idempotent API write) record it: \`${JOURNAL_CMD} intent "<what>" --check "<how to verify it happened>"\` before (it prints an id), \`${JOURNAL_CMD} done <id> "<result>"\` (or \`fail <id> "<error>"\`) after. Local file edits are not external actions.`;
-  const journalEnv = { SEAT_JOURNAL: journalOf(c.id), SEAT_JOURNAL_CLI: JOURNAL_CLI, SEAT_TODOS: TODOS_FILE, SEAT_TODO_CLI: TODOS_CLI, SEAT_CONV: c.id };
+  const journalEnv = { SEAT_JOURNAL: journalOf(c.id), SEAT_JOURNAL_CLI: JOURNAL_CLI, SEAT_TODOS: TODOS_FILE, SEAT_TODO_CLI: TODOS_CLI, SEAT_CONV: c.id,
+    ...(c.multi ? { SEAT_MULTI: c.multi.pid, SEAT_STATE: STATE_FILE, ...(c.multi.task === 'plan' ? { SEAT_MULTI_PLAN: c.multi.pid } : {}) } : {}) };   // a project's todos carry its pid; its planner may close them (todos.mjs CLI)
   // A step only the user can do gets lost in a long reply: it goes on their task board as well.
   const TODO_RULE = 'When a step needs the user themselves (open or sign up for an account, log in, verify an email or phone, pay, sign, a call, a decision that blocks you), say it in the reply AND put it on their task board: `node "$SEAT_TODO_CLI" add "<what to do, where (URL), why>" --due <+30m | +2h | 2026-11-24T10:00> --check "<shell command>"` (one line, their language; --due = by when it has to be done, default one hour; past it they are reminded on Telegram every hour). Give --check when the result is machine-checkable (exit 0 = done, e.g. a `claude auth status` that shows the email, a curl that returns HTTP 200, `test -f <file>`): the console runs it every ~10 minutes and closes the task by itself. When you need a yes/no from the user BEFORE an irreversible or outward step (sending, publishing, paying, deleting), add the task with `--approve` (`node "$SEAT_TODO_CLI" add "<what to approve, with the exact item or link>" --approve`) and wait for the APPROVED / REJECTED message instead of asking in chat; do not do the step before APPROVED arrives. For a step YOU must do yourself later (check back after a review, retry after a wait), do not put it on the user: schedule it with `node "$SEAT_TODO_CLI" add "<what you will do>" --agent --due <when>`; at that time the console sends it into this conversation by itself and the user is not notified. When they tick it or comment, you get a message in this conversation; continue from there. When you later see the step was done (they tell you, or you verify it), close it yourself: `node "$SEAT_TODO_CLI" done <id> "<evidence>"` (`dismiss <id> "<why>"` if it no longer matters).'.replaceAll('node "$SEAT_TODO_CLI"', `node "${TODOS_CLI}"`);   // the absolute path: the same command in bash, cmd and PowerShell (as JOURNAL_RULE)
   const ending = 'End every final reply with one last line that starts with "Summary:" — at most 3 short sentences: what was done, the result, and what (if anything) is needed from the user.';
@@ -1197,6 +1198,7 @@ async function send(b) {
   if (due && !c.unknownDue) { c.unknownDue = true; saveState(); }   // kept until the message really reaches the seat: a failed start or write must not lose the note
   if (c?.archived) c.archived = false;   // writing to it again = in use: back to the live list
   if (!c) { c = newConversation(seat, { cwd, model: b.model || (!rem && SET().models[seat]) || undefined, effort: b.effort, mode: b.mode }); if (rem) c.remote = rem.name; }   // "default model" = the seat's default from Settings, if one is set
+  if (b.multi && !c.multi) c.multi = b.multi;   // before the first spawn: the project env (SEAT_MULTI*) is fixed per process
   // Anything below failing (spawn, bad image id, dead stdin) must not leave a ghost conversation behind that THIS call created.
   try {
   // cwd, model and effort are fixed per process: changing one restarts it on the same session (--resume keeps the conversation). Mode: setMode (live switch).
@@ -1421,7 +1423,8 @@ const multi = createMulti({ state, save: saveState, broadcast: () => broadcast({
   working: (id) => { const c = convOf(id); return !!c && (!!c.working || !!c.turns || R(c).status === 'working'); },   // the planner mid-turn: queued updates wait for its settle
   idle: (id) => { const c = convOf(id); return !!c && !c.working && !c.turns && R(c).status !== 'working' && !R(c).perms.size; },
   working: (id) => { const c = convOf(id); return !!c && (!!c.working || !!c.turns || R(c).status === 'working'); },   // a live reviewer: Retry must not start a second one
-  todo: (what) => { try { const id = addTodo(TODOS_FILE, null, what, parseDue('+2h')); sendAll({ todos: true }); return id; } catch (e) { console.log('[multi] todo: ' + e.message); } },   // a task that failed verification 3 times -> the user's board
+  todo: (what, pid) => { try { const id = addTodo(TODOS_FILE, null, what, parseDue('+2h'), null, null, pid); sendAll({ todos: true }); return id; } catch (e) { console.log('[multi] todo: ' + e.message); } },   // a task that failed verification 3 times -> the user's board
+  board: (pid) => readTodos(TODOS_FILE).filter((x) => !x.doneAt && !x.dismissedAt && x.kind !== 'approval' && ofProject(x, pid, state)),   // open board tasks the planner may close (eventsPrompt)
   todoClose: (id, why) => { try { markTodo(TODOS_FILE, id, 'done', why, { auto: true }); sendAll({ todos: true }); } catch (e) { console.log('[multi] todo close: ' + e.message); } },   // already closed by the user -> nothing to do
   notify: (p, kind) => {
     const head = { 'plan-ready': '🧩 ' + t('bot.multi.planReady'), integrating: '🧩 ' + t('bot.multi.integrating'), done: '✅ ' + t('bot.multi.done'), 'integrate-error': '⚠️ ' + t('bot.multi.integrateError') }[kind] || kind;

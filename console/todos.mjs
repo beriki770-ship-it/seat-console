@@ -6,6 +6,7 @@
 //   --agent (kind 'agent'): a step the seat does itself later; at its due time the server sends it into the asking conversation and closes it (server.mjs todoAgentTick), no Telegram
 //   Library (server): readTodos(file), addTodo(file, conv, what, due), markTodo(file, id, 'done' | 'comment' | 'dismiss' | 'reopen', text), parseDue(s, now)
 // No --due = due one hour after it was added (DEFAULT_DUE_MS); the server nags on Telegram once an hour after that (server.mjs todoTick).
+import path from 'node:path';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -27,7 +28,7 @@ export function readTodos(file) {
   for (const l of raw.split('\n')) {
     if (!l.trim()) continue; let e; try { e = JSON.parse(l); } catch { continue; }
     if (!ID_RE.test(e?.id)) continue;
-    if (e.t === 'add') map.set(e.id, { id: e.id, conv: e.conv || null, what: e.what || '', at: e.at, due: e.due || new Date(Date.parse(e.at) + DEFAULT_DUE_MS).toISOString(), ...(typeof e.check === 'string' && e.check ? { check: e.check } : {}), ...(e.kind === 'approval' || e.kind === 'agent' ? { kind: e.kind } : {}), comments: [] });
+    if (e.t === 'add') map.set(e.id, { id: e.id, conv: e.conv || null, what: e.what || '', at: e.at, due: e.due || new Date(Date.parse(e.at) + DEFAULT_DUE_MS).toISOString(), ...(typeof e.check === 'string' && e.check ? { check: e.check } : {}), ...(e.kind === 'approval' || e.kind === 'agent' ? { kind: e.kind } : {}), ...(typeof e.pid === 'string' && e.pid ? { pid: e.pid } : {}), comments: [] });
     const x = map.get(e.id); if (!x || e.t === 'add') continue;
     if (['comment', 'done', 'dismiss', 'approve', 'reject'].includes(e.t)) { if (e.text) x.comments.push({ text: e.text, at: e.at, ...(e.src === 'telegram' ? { src: 'telegram' } : {}) }); }   // src: written from a Telegram reply (the page tags it)
     if (e.t === 'done') { x.doneAt = e.at; if (e.auto) x.auto = true; }
@@ -42,11 +43,11 @@ function append(file, entry) {
   let lead = ''; try { const s = fs.statSync(file); if (s.size) { const fd = fs.openSync(file, 'r'), b = Buffer.alloc(1); try { fs.readSync(fd, b, 0, 1, s.size - 1); } finally { fs.closeSync(fd); } if (b[0] !== 10) lead = '\n'; } } catch {}
   fs.appendFileSync(file, lead + JSON.stringify({ ...entry, at: new Date().toISOString() }) + '\n');
 }
-export function addTodo(file, conv, what, due = null, check = null, kind = null) {
+export function addTodo(file, conv, what, due = null, check = null, kind = null, pid = null) {   // pid: the multi project it belongs to (its planner may close it)
   what = String(what || '').trim(); if (!what) throw new Error('add needs a description of what the user has to do');
   const taken = new Set(readTodos(file).map((x) => x.id));
   let id; do id = crypto.randomBytes(3).toString('hex'); while (taken.has(id));
-  append(file, { t: 'add', id, ...(conv ? { conv } : {}), what: what.slice(0, 600), ...(due ? { due } : {}), ...(check ? { check: String(check).slice(0, 1000) } : {}), ...(kind === 'approval' || kind === 'agent' ? { kind } : {}) });
+  append(file, { t: 'add', id, ...(conv ? { conv } : {}), what: what.slice(0, 600), ...(due ? { due } : {}), ...(check ? { check: String(check).slice(0, 1000) } : {}), ...(kind === 'approval' || kind === 'agent' ? { kind } : {}), ...(pid ? { pid: String(pid) } : {}) });
   return id;
 }
 // 'done' / 'dismiss' close an open task (an optional comment / reason rides along); 'comment' needs text and leaves the task open;
@@ -64,6 +65,16 @@ export function markTodo(file, id, kind, text = '', opts = {}) {
   append(file, { t: kind, id, ...(text ? { text } : {}), ...(opts.auto && kind === 'done' ? { auto: true } : {}), ...(opts.src === 'telegram' && kind === 'comment' ? { src: 'telegram' } : {}) });
   const now = new Date().toISOString();
   return { ...x, ...(kind === 'approve' || kind === 'reject' ? { doneAt: now, outcome: kind === 'approve' ? 'approved' : 'rejected' } : kind === 'done' ? { doneAt: now, ...(opts.auto ? { auto: true } : {}) } : kind === 'dismiss' ? { dismissedAt: now } : kind === 'reopen' ? { doneAt: undefined, dismissedAt: undefined, outcome: undefined } : {}) };
+}
+
+// Does task x belong to multi project pid? Its pid; older ones: the adding conversation is one of the project's (st = the console's
+// state.json), or a console-added one (no conv) whose text starts with the project's name as the engine writes it.
+export function ofProject(x, pid, st) {
+  if (!pid) return false;
+  if (x.pid) return x.pid === pid;
+  if (x.conv) return st?.conversations?.[x.conv]?.multi?.pid === pid;
+  const name = st?.multi?.[pid]?.name;
+  return !!name && String(x.what || '').replace(/^🧩 /, '').startsWith(`Project ${name}:`);
 }
 
 // ---- machine check (--check "<shell command>"): exit 0 = the step is done, the task closes by itself ----
@@ -112,11 +123,19 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === fs.realpathSync(proces
       if (approve && check) die('--approve and --check do not mix: only the user closes an approval');
       if (agent && (approve || check)) die('--agent is a reminder for this conversation: no --approve or --check');
       if (agent && !process.env.SEAT_CONV) die('--agent needs the conversation to remind (SEAT_CONV)');
-      process.stdout.write(addTodo(file, process.env.SEAT_CONV || null, rest.join(' '), due, check, approve ? 'approval' : agent ? 'agent' : null) + '\n');
-    } else if (cmd === 'done' || cmd === 'dismiss') {   // a seat closes its own task: only from the conversation that asked for it
+      process.stdout.write(addTodo(file, process.env.SEAT_CONV || null, rest.join(' '), due, check, approve ? 'approval' : agent ? 'agent' : null, process.env.SEAT_MULTI || null) + '\n');
+    } else if (cmd === 'done' || cmd === 'dismiss') {   // a seat closes its own task; a project's planner also those of its project
       const [id, ...why] = rest, x = readTodos(file).find((k) => k.id === id);
       if (!x) die(`no task ${id}`);
-      if (!x.conv || x.conv !== process.env.SEAT_CONV) die('that task was not added by this conversation');
+      if (!x.conv || x.conv !== process.env.SEAT_CONV) {
+        // read-only; missing or mid-write = only the pid rule counts. The state sits next to the board when SEAT_STATE is absent:
+        // a planner process started before this has no SEAT_MULTI_PLAN/SEAT_STATE, so its own state record (multi.task 'plan') names its project.
+        let st = null; try { st = JSON.parse(fs.readFileSync(process.env.SEAT_STATE || path.join(path.dirname(file), 'state.json'), 'utf8')); } catch {}
+        const own = st?.conversations?.[process.env.SEAT_CONV]?.multi, plan = process.env.SEAT_MULTI_PLAN || (own?.task === 'plan' ? own.pid : null);
+        if (!plan) die('that task was not added by this conversation');
+        if (x.kind === 'approval') die('an approval task is answered only by the user (Approve / Reject on their board)');
+        if (!ofProject(x, plan, st)) die(`that task was not added by this conversation and does not belong to project ${plan}`);
+      }
       markTodo(file, id, cmd, why.join(' '), {});
       process.stdout.write('ok\n');
     } else die('usage: add "<what the user has to do, where, why>" [--due +2h | 2026-11-24T10:00] [--check "<command that exits 0 when done>"] [--approve = a yes/no for the user, closes only with their Approve/Reject] [--agent = a reminder for this conversation itself at --due, not for the user] | done <id> "<how verified>" | dismiss <id> "<why>"');
