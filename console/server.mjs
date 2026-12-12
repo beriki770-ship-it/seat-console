@@ -1258,7 +1258,7 @@ async function send(b) {
   }
 }
 
-// Beri 2026-12-12: an approval card shows WHAT runs (the command), not what it is FOR. One cheap Haiku line per request (~15 a week) says it in the console's
+// An approval card shows WHAT runs (the command), not what it is FOR. One cheap Haiku line per request (~15 a week) says it in the console's
 // language, run like ideasLlm (no tools, no MCP, no settings/hooks, nothing saved) on the conversation's own seat login. Only a local Claude seat: a codex/agy seat has no claude login.
 const PERM_WHY_MODEL = 'claude-haiku-5-5', PERM_WHY_MS = 25000;
 const whyOn = (c) => hasKey(SEATS, c.seat) && !SEATS[c.seat].agent;
