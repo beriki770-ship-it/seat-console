@@ -7,6 +7,10 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
+// The console's one-line approval explanation (server explainPerm): `-p --output-format text --model claude-haiku-5-5`, the prompt on stdin -> one sentence naming the tool line.
+if (process.argv.includes('claude-haiku-5-5') && process.argv[process.argv.indexOf('--output-format') + 1] === 'text') {
+  let inp = ''; process.stdin.on('data', (x) => (inp += x)).on('end', () => process.stdout.write(`FAKE-WHY: the agent wants to ${/Tool: (.*)/.exec(inp)?.[1] || '?'} for the test.\n`));
+}
 const a = process.argv, i = Math.max(a.indexOf('--session-id'), a.indexOf('--resume'));
 const session_id = i > 0 ? a[i + 1] : 'fake-session';
 const out = (o) => process.stdout.write(JSON.stringify({ ...o, session_id }) + '\n');

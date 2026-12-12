@@ -50,11 +50,11 @@ export const permTooLong = (input) => esc(fullInput(input)).length > PERM_MAX;
 export const extractSummary = (text) => { const m = String(text || '').split('\n').map((l) => l.trim()).filter((l) => /^(?:סיכום|Summary):/i.test(l)); return m.length ? m[m.length - 1] : null; };
 export const summaryText = (text) => { const l = extractSummary(text); return l && l.replace(/^(?:סיכום|Summary):\s*/i, ''); };
 // Message HTML for one event. kind: done | error | perm. files = names the turn wrote or edited. usage = 0..1 five-hour window of the seat, or null. needsAnswer = the turn asks the user something.
-export function buildMessage(kind, { seat, title, text, tool, input, convId, files, usage, resetsAt, ctxPct, needsAnswer, unknown }, base) {
+export function buildMessage(kind, { seat, title, text, tool, input, convId, files, usage, resetsAt, ctxPct, needsAnswer, unknown, why }, base) {
   const head = (e) => `${e} <b>${esc(seat)}</b> · <i>${esc(clip(title, 40))}</i>`;
   const foot = ['', link(`${base}/#${convId}`)];
   if (kind === 'perm') {
-    const full = fullInput(input), ask = t('bot.perm.asks', { tool: `<b>${esc(tool)}</b>` });
+    const full = fullInput(input), ask = t('bot.perm.asks', { tool: `<b>${esc(tool)}</b>` }) + (why ? `\n💡 <i>${escClip(why, 300)}</i>` : '');   // why: the one-line explanation (server explainPerm), added by an edit once it arrives
     if (permTooLong(input)) return [head('⏳'), '', ask, `<pre>${escClip(full, 500)}</pre>`, t('bot.perm.tooLong'), ...foot].join('\n');
     return [head('⏳'), '', ask, `<pre>${esc(full)}</pre>`, ...foot].join('\n');
   }

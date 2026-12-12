@@ -13,7 +13,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { execFile, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
-import { createTelegram, Throttle, sentLine, quotaWarnDue, buildQuotaWarning, esc, escClip, findPermConv } from './telegram.mjs';
+import { createTelegram, Throttle, sentLine, quotaWarnDue, buildQuotaWarning, esc, escClip, findPermConv, buildMessage, permTooLong, fullInput } from './telegram.mjs';
 import { markInterrupted, isCleanExit, crashLoop, crashWarnDue } from './recovery.mjs';
 import { createRoutines } from './routines.mjs';
 import { slimEvent, slimEvents, toolDetail, memTrim, memSlim } from './slim.mjs';
@@ -635,9 +635,11 @@ function handleLine(c, line, end) {
     const q = ev.request;
     // A request replayed after a reattach is already in the log (and in r.perms, rebuilt from it): showing it twice would give two approval cards.
     if (eventsOf(c).some((e) => e.type === 'console_perm' && e.requestId === ev.request_id)) return;
-    r.perms.set(ev.request_id, { input: q.input, tool: q.tool_name });
-    tg.notify('perm', { seat: c.seat, title: c.title, tool: q.display_name || q.tool_name, input: q.input, convId: c.id, ...quotaOf(c.seat) }, PHONE, tg.permButtons(c.id, ev.request_id)).catch(notifyFailed);
-    pushEvent(c, { type: 'console_perm', requestId: ev.request_id, tool: q.display_name || q.tool_name, input: q.input, description: q.description || '', blockedPath: q.blocked_path || null, ...(end ? { hoff: end, ...(c.hostGen ? { hgen: c.hostGen } : {}) } : {}) });
+    r.perms.set(ev.request_id, { input: q.input, tool: q.tool_name, at: Date.now() });   // at: the Approvals view's age
+    const info = { seat: c.seat, title: c.title, tool: q.display_name || q.tool_name, input: q.input, convId: c.id, ...quotaOf(c.seat) }, why = whyOn(c);   // before the push: the card shows "explaining…" only when a line is coming
+    const sent = tg.notify('perm', info, PHONE, tg.permButtons(c.id, ev.request_id)).catch(notifyFailed);   // the sent message: the explanation is added to it later
+    pushEvent(c, { type: 'console_perm', requestId: ev.request_id, tool: q.display_name || q.tool_name, input: q.input, description: q.description || '', blockedPath: q.blocked_path || null, ...(why ? { explaining: true } : {}), ...(end ? { hoff: end, ...(c.hostGen ? { hgen: c.hostGen } : {}) } : {}) });
+    if (why) explainPerm(c, ev.request_id, info, sent);   // never awaited: the approval itself never waits for its explanation
     setStatus(c, 'waiting'); return;
   }
   if (ev.type === 'control_cancel_request') { r.perms.delete(ev.request_id); broadcast({ conv: summary(c) }); return; }
@@ -1003,7 +1005,8 @@ function procGone(c, code, err) {
 function rebuildPerms(c) { // approvals still open = logged console_perm without a console_perm_done
   const r = R(c); r.perms.clear();
   const done = new Set(eventsOf(c).filter((e) => e.type === 'console_perm_done').map((e) => e.requestId));
-  for (const e of eventsOf(c)) if (e.type === 'console_perm' && !done.has(e.requestId)) r.perms.set(e.requestId, { input: e.input, tool: e.tool });
+  const why = new Map(eventsOf(c).filter((e) => e.type === 'console_perm_why').map((e) => [e.requestId, e.text]));   // the explanation survives a restart (GET /api/perms)
+  for (const e of eventsOf(c)) if (e.type === 'console_perm' && !done.has(e.requestId)) r.perms.set(e.requestId, { input: e.input, tool: e.tool, why: why.get(e.requestId), at: e.ts });
 }
 // A host that is alive but slow to answer must not be killed: retry the handshake, and only a host that is really gone (or refuses every try for good) is given up on.
 async function tryAttach(c, info, from, tries = 3) {
@@ -1253,6 +1256,27 @@ async function send(b) {
     if (created) { await killProc(c); delete state.conversations[c.id]; rt.delete(c.id); saveState(); fs.rmSync(logFile(c), { force: true }); fs.rmSync(path.join(UPLOADS, c.id), { recursive: true, force: true }); broadcast({ removed: c.id }); }
     throw e;
   }
+}
+
+// Beri 2026-12-12: an approval card shows WHAT runs (the command), not what it is FOR. One cheap Haiku line per request (~15 a week) says it in the console's
+// language, run like ideasLlm (no tools, no MCP, no settings/hooks, nothing saved) on the conversation's own seat login. Only a local Claude seat: a codex/agy seat has no claude login.
+const PERM_WHY_MODEL = 'claude-haiku-5-5', PERM_WHY_MS = 25000;
+const whyOn = (c) => hasKey(SEATS, c.seat) && !SEATS[c.seat].agent;
+async function explainPerm(c, requestId, info, sent) {
+  try {
+    const last = eventsOf(c).findLast((e) => e.type === 'assistant' && !e.parent_tool_use_id && (e.message?.content || []).some((b) => b.type === 'text' && b.text.trim()));
+    const said = (last?.message.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
+    const prompt = [`Conversation: ${c.title}`, `Working folder: ${c.cwd}`, `The agent's last message before the request:\n${clipChars(said || '(none)', 1500)}`, `Tool: ${info.tool}`, `Input:\n${clipChars(fullInput(info.input), 3000)}`, '',
+      `Write ONE sentence in ${LANGS[SET().language] || 'English'}, at most 160 characters, plain text (no markdown, no quotes), saying what the agent wants to do and what for. If the action deletes, sends, publishes, pays or touches credentials, end with a short risk note.`].join('\n');
+    await initSeat(c.seat);
+    const args = [...CLAUDE_CMD.slice(1), '-p', '--output-format', 'text', '--model', PERM_WHY_MODEL, '--effort', 'low', '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--no-session-persistence', '--system-prompt', 'You explain one tool-permission request of an AI agent to its owner. Output exactly one plain sentence, nothing else.'];
+    const out = await new Promise((ok, no) => { const p = execFile(CLAUDE_CMD[0], args, { cwd: os.tmpdir(), env: { ...cleanEnv(), CLAUDE_CONFIG_DIR: path.join(HOME, '.claude-seats', c.seat) }, timeout: PERM_WHY_MS, maxBuffer: 1e6 }, (e, so, se) => (e ? no(new Error(String(se || e.message).slice(0, 200))) : ok(so))); p.stdin.on('error', () => {}); p.stdin.end(prompt); });
+    const text = clipChars(String(out).replace(/\s+/g, ' ').trim(), 240); if (!text) throw new Error('empty answer');
+    const p = R(c).perms.get(requestId); if (!p) return;   // answered (or cancelled) meanwhile: nothing to explain any more
+    p.why = text; pushEvent(c, { type: 'console_perm_why', requestId, text }); sendAll({ perms: true });
+    const m = await sent; if (!m || !R(c).perms.has(requestId)) return;   // Telegram off, or tapped meanwhile: the message keeps what it shows
+    await tg.edit(m.message_id, buildMessage('perm', { ...info, why: text }, PHONE), permTooLong(info.input) ? null : [tg.permButtons(c.id, requestId)]);   // the same buttons as notify(); a too-long one stays without
+  } catch (e) { console.log(`[perm-why] conv=${c.id.slice(0, 8)} ${requestId}: ${e.message}`); if (R(c).perms.has(requestId) && !R(c).perms.get(requestId).why) pushEvent(c, { type: 'console_perm_why', requestId, text: '' }); }   // an empty one only clears the page's "explaining…"
 }
 
 function decide(c, requestId, allow) {
@@ -1785,6 +1809,8 @@ async function handler(req, res) {
       if (SEATS[seat].agent) return json(res, 200, { skills: [], none: SEATS[seat].agent });   // codex / agy adapters pass text through: no slash commands of their own (agents/*.mjs)
       return json(res, 200, { skills: listSkills({ configDir: path.join(HOME, '.claude-seats', seat), shared: path.join(HOME, '.claude'), cwd: c?.cwd || url.searchParams.get('cwd') || '', home: HOME }) });
     }
+    // The Approvals view: every open approval of every live conversation (any seat), newest conversation first; preview = the whole input, the page clamps it
+    if (req.method === 'GET' && url.pathname === '/api/perms') return json(res, 200, { perms: Object.values(state.conversations).filter((c) => !c.archived && R(c).perms.size).sort((a, b) => b.updatedAt - a.updatedAt).flatMap((c) => [...R(c).perms].map(([requestId, p]) => ({ convId: c.id, seat: c.remote ? groupOf(c.remote) : c.seat, title: c.title, requestId, tool: p.tool, preview: clipChars(fullInput(p.input), 4000), why: p.why || null, at: p.at || null }))) });
     if (req.method === 'GET' && url.pathname === '/api/snippets') return json(res, 200, { snippets: readSnippets(SNIPPETS_FILE) });
     if (req.method === 'GET' && url.pathname === '/api/ideas') return json(res, 200, { ideas: ideas.list() });
     if (req.method === 'GET' && url.pathname === '/api/usagestats') {   // the Usage page: ?range=24h|7d|30d|90d, from the index the scan child last saved (parsed again only when it changed)

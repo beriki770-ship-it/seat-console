@@ -44,6 +44,9 @@ const e1 = ok(buildMessage('error', { seat: 'ops', title: 'T', text: 'boom', con
 assert.ok(e1.startsWith('❌ <b>ops</b> · <i>T</i>\n<code>boom</code>'));
 const p1 = ok(buildMessage('perm', { seat: 'ops', title: 'T', tool: 'Bash', input: { command: 'del x' }, convId: id }, BASE));
 assert.ok(p1.startsWith('⏳ <b>ops</b> · <i>T</i>\n\nAsks for approval: <b>Bash</b>\n<pre>del x</pre>') && p1.includes('Open in console'));
+// the explanation line (server explainPerm edits the card with it): escaped, italic, right under the ask line, the command block unchanged
+const pw = ok(buildMessage('perm', { seat: 'ops', title: 'T', tool: 'Bash', input: { command: 'del x' }, convId: id, why: 'Deletes <x> & more' }, BASE));
+assert.ok(pw.includes('\n💡 <i>Deletes &lt;x&gt; &amp; more</i>\n<pre>del x</pre>') && !p1.includes('💡'), pw);
 assert.ok(ok(buildMessage('perm', { seat: 'ops', title: 'T', tool: 'B<ash>', input: { command: 'echo "<a>" && x' }, convId: id }, BASE)).includes('<pre>echo "&lt;a&gt;" &amp;&amp; x</pre>'));
 assert.equal(extractSummary('a\nb'), null);
 assert.equal(buildMessage('done', { seat: 's', title: 't', text: 'f', convId: id, files: 'abcdefg'.split('') }, BASE).includes('+2'), true);

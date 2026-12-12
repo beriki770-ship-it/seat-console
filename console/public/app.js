@@ -117,13 +117,15 @@ function render(ev, st, target = $('log')) {
   else if (ev.type === 'console_spawn') out.push(div('msg note', t('log.started', { mode: esc(tk('mode.', ev.mode)), pid: ev.pid })));
   else if (ev.type === 'console_perm') {
     const live = st.pending.has(ev.requestId);
-    const card = div('msg perm', `<b>${t('perm.wants', { tool: `<bdi>${esc(ev.tool)}</bdi>` })}</b><pre dir="auto">${esc(ev.input.command || ev.blockedPath || JSON.stringify(ev.input, null, 2))}</pre>`
+    const card = div('msg perm', `<b>${t('perm.wants', { tool: `<bdi>${esc(ev.tool)}</bdi>` })}</b>${live && ev.explaining ? `<div class="permwhy wait" dir="auto">${t('perm.explaining')}</div>` : ''}<pre dir="auto">${esc(ev.input.command || ev.blockedPath || JSON.stringify(ev.input, null, 2))}</pre>`
       + (ev.description ? `<small dir="auto">${esc(ev.description)}</small>` : '')
       + `<div class="acts">${live ? `<button class="primary" data-a="1">${t('perm.allow')}</button><button data-a="0">${t('perm.deny')}</button>` : `<em>${t('perm.expired')}</em>`}</div>`);
     card.dataset.req = ev.requestId; card.dataset.guide = 'perm'; permCards[ev.requestId] = card; out.push(card);
+  } else if (ev.type === 'console_perm_why') {   // the one-line explanation (server explainPerm) under the card's title; replaces the "explaining…" placeholder
+    const card = permCards[ev.requestId]; if (card) { let w = card.querySelector('.permwhy'); if (!w) { w = div('permwhy', ''); w.dir = 'auto'; card.querySelector('b').after(w); } w.classList.remove('wait'); if (ev.text) w.textContent = '💡 ' + ev.text; else w.remove(); }   // empty = the explanation failed: drop the placeholder
   } else if (ev.type === 'console_perm_done') {
     const card = permCards[ev.requestId];
-    if (card) card.querySelector('.acts').innerHTML = `<em>${t(ev.allow ? 'perm.allowed' : 'perm.denied')}</em>`;
+    if (card) { card.querySelector('.acts').innerHTML = `<em>${t(ev.allow ? 'perm.allowed' : 'perm.denied')}</em>`; card.querySelector('.permwhy.wait')?.remove(); }   // answered before an explanation came: no endless "explaining…"
   } else if (ev.type === 'assistant') {
     for (const c of ev.message.content || []) {
       if (c.type === 'text' && c.text.trim()) { run = null; const a = div('msg assistant', md(c.text)); a.appendChild(pinBtn()); out.push(a); const pv = previews(c.text); if (pv) out.push(pv); }
@@ -391,6 +393,46 @@ $('needsum').onclick = () => { if (!$('needpop').hidden) return closeNeedPop(); 
 $('needpop').onclick = (e) => { const b = e.target.closest('[data-nid]'); if (b) { closeNeedPop(); pick(b.dataset.nseat, b.dataset.nid); } };
 document.addEventListener('click', (e) => { if (!$('needpop').hidden && !e.target.closest('#needpop, #needsum')) closeNeedPop(); }, true);   // a click anywhere else closes it
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('needpop').hidden && !e.defaultPrevented && !e.target.closest?.('input, textarea, [contenteditable="true"], [contenteditable="plaintext-only"]')) { closeNeedPop(); $('needsum').focus(); } });   // not while Esc belongs to a field (search, rename, composer)
+// ---- Approvals (#approvals): every open permission request of every live conversation (GET /api/perms). Modeled on the My tasks page:
+// so it is the tasks page again (same header, .td rows, empty line) with a rail button + badge beside My tasks. A row: what for (the explanation, else the tool),
+// the asking chat, age, the command clamped to 2 lines (full on expand), Allow once / Deny where a task has its buttons. ----
+var permKey = null, perms = [];   // var + function declarations: showRail() and openHash() can run before this block is reached
+function onPerms() { return document.body.classList.contains('perms'); }
+async function loadPerms() {
+  const r = await api('/api/perms').catch(() => null); if (!r?.perms) return;
+  perms = r.perms;
+  const bd = $('permbtn').querySelector('.rbadge'); bd.hidden = !perms.length; bd.textContent = perms.length;
+  if (onPerms()) showPerms();
+}
+function permRow(p) {
+  return `<div class="td-row" data-pconv="${esc(p.convId)}" data-preq="${esc(p.requestId)}"><span class="td-ap" aria-hidden="true"></span><div class="td-what" dir="auto">${p.why ? '💡 ' + esc(p.why) : `<bdi>${esc(p.tool)}</bdi>`}</div>`
+    + `<div class="td-meta"><a href="#${esc(p.convId)}" dir="${dirOf(p.title || '')}">${esc(p.title || t('todos.chat'))}</a>${p.seat ? ` · ${esc(p.seat)}` : ''}${p.at ? ' · ' + ago(p.at) : ''}</div>`
+    + `<details class="pwin"><summary><code dir="auto">${esc(p.preview)}</code></summary><pre dir="auto">${esc(p.preview)}</pre></details>`
+    + `<div class="td-note"><button type="button" class="primary" data-pa="1">${t('perm.allow')}</button><button type="button" data-pa="0">${t('perm.deny')}</button></div></div>`;
+}
+function showPerms() {
+  const open = new Set([...$('perms').querySelectorAll('.pwin[open]')].map((d) => d.closest('[data-preq]').dataset.preq));   // a live reload (an explanation arriving) never folds a command being read
+  $('perms').innerHTML = `<header class="phead shead"><button type="button" class="smenu" data-tdrawer aria-label="${t('side.seats')}">☰</button><div><h2>${t('perms.title')}</h2><small>${t('perms.subtitle')}</small></div><button type="button" data-tclose>${t('common.close')}</button></header>`
+    + `<div class="td">${perms.length ? perms.map(permRow).join('') : `<p class="td-empty">${t('perms.empty')}</p>`}</div>`;
+  for (const id of open) $('perms').querySelector(`[data-preq="${CSS.escape(id)}"] .pwin`)?.setAttribute('open', '');
+}
+function openPerms() {
+  closeSettings(); closeProjects(); closeGuide(); closeTodos(); closeIdeas(); closeDesktop(); closeUsage(); document.body.classList.add('perms'); document.body.classList.remove('drawer');
+  showPerms(); loadPerms(); $('perms').scrollTop = 0;
+}
+function closePerms() {
+  if (!onPerms()) return; document.body.classList.remove('perms');
+  if (location.hash === '#approvals') history.replaceState(null, '', location.pathname + location.search);
+}
+$('permbtn').onclick = () => { if (onPerms()) return closePerms(); if (location.hash === '#approvals') openPerms(); else location.hash = 'approvals'; };
+$('perms').onclick = async (e) => {
+  if (e.target.closest('[data-tclose]')) return closePerms();
+  if (e.target.closest('[data-tdrawer]')) return document.body.classList.add('drawer');
+  const b = e.target.closest('[data-pa]'); if (!b) return;
+  const row = b.closest('[data-preq]'), acts = b.parentElement; acts.innerHTML = `<em>${t('perm.sending')}</em>`;
+  const r = await api('/api/permission', { conversationId: row.dataset.pconv, requestId: row.dataset.preq, allow: b.dataset.pa === '1' }).catch((x) => ({ error: String(x) }));
+  if (r.error) acts.innerHTML = `<em>${esc(r.error)}</em>`; else loadPerms();
+};
 const CHEV = '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="m3.5 2 3 3-3 3"/></svg>', PLUS = '<svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 2.5v9M2.5 7h9"/></svg>';
 function showSeats() {
   showQuota(); menuMark(); showRail();
@@ -874,10 +916,10 @@ async function loadProject() {
   if (dir === projDir) { projData = r; renderProject(); }
 }
 function openProject(dir) {
-  dropCtx(); closeSettings(); closeGuide(); closeTodos(); closeIdeas(); closeDesktop(); closeUsage(); document.body.classList.add('projects'); document.body.classList.remove('drawer'); projDir = dir; projData = null; projFirst = true; projArchOpen = false; projMoreOpen = false; projOpenRuns = new Set(); renderProject(); showMultiSide(); loadProject();
+  dropCtx(); closeSettings(); closeGuide(); closeTodos(); closePerms(); closeIdeas(); closeDesktop(); closeUsage(); document.body.classList.add('projects'); document.body.classList.remove('drawer'); projDir = dir; projData = null; projFirst = true; projArchOpen = false; projMoreOpen = false; projOpenRuns = new Set(); renderProject(); showMultiSide(); loadProject();
 }
 function openProjects(id) {
-  dropCtx(); projDir = null; closeSettings(); closeGuide(); closeTodos(); closeIdeas(); closeDesktop(); closeUsage(); document.body.classList.add('projects'); document.body.classList.remove('drawer'); showProjects(); showMultiSide();
+  dropCtx(); projDir = null; closeSettings(); closeGuide(); closeTodos(); closePerms(); closeIdeas(); closeDesktop(); closeUsage(); document.body.classList.add('projects'); document.body.classList.remove('drawer'); showProjects(); showMultiSide();
   focusId = id || null; if (multiLoaded) flashCard();   // a direct link before the first load: the card is flashed once the data is in (loadMulti)
 }
 function flashCard() {
@@ -1142,10 +1184,11 @@ $('resume').onclick = async () => { const r = await api('/api/resume', { convers
 function openHash() {
   if (location.hash === '#guide') return openGuide();
   if (location.hash === '#todos') return openTodos();
+  if (location.hash === '#approvals') return openPerms();
   if (/^#ideas(\/|$)/.test(location.hash)) return openIdeas(location.hash.slice(7) || null);   // #ideas/<id>: the Telegram digest's Open button
   if (location.hash === '#desktop') return openDesktop();   // public/desktop.js
   if (location.hash === '#usage') return openUsage();
-  closeGuide(); closeTodos(); closeIdeas(); closeDesktop(); closeUsage();
+  closeGuide(); closeTodos(); closePerms(); closeIdeas(); closeDesktop(); closeUsage();
   if (location.hash === '#settings') return openSettings();
   closeSettings();
   const x = ctxHash();
@@ -1864,7 +1907,7 @@ function showSettings() {
   if (tr.left < nr.left) nav.scrollLeft += tr.left - nr.left - 24; else if (tr.right > nr.right) nav.scrollLeft += tr.right - nr.right + 24;
 }
 async function openSettings(tab) {
-  closeGuide(); closeTodos(); closeIdeas(); closeDesktop(); closeUsage(); document.body.classList.add('settings'); document.body.classList.remove('drawer', 'projects');
+  closeGuide(); closeTodos(); closePerms(); closeIdeas(); closeDesktop(); closeUsage(); document.body.classList.add('settings'); document.body.classList.remove('drawer', 'projects');
   if (tab) { setTab = tab; setNote = null; }
   if (!setData) await loadSettings(); showSettings();
 }
@@ -1889,7 +1932,7 @@ function showGuide() {
     + `<div class="gd"><p class="gd-full"><button type="button" class="primary" data-gtour="full">${t('tour.full')}</button></p>${GUIDE.map((k) => `<section class="gd-s"><h3>${t(`guide.${k}.h`)}</h3><p>${t(`guide.${k}.p`, names)}</p><button type="button" class="gd-show" data-gtour="${k}">${t('tour.show')}</button></section>`).join('')}<p class="gd-build">${t('guide.build', { id: `<code dir="ltr">${esc(BUILD)}</code>` })}</p></div>`;   // which code this page runs (the phone app too)
 }
 function openGuide() {
-  closeSettings(); closeProjects(); closeTodos(); closeIdeas(); closeDesktop(); closeUsage(); document.body.classList.add('guide'); document.body.classList.remove('drawer');
+  closeSettings(); closeProjects(); closeTodos(); closePerms(); closeIdeas(); closeDesktop(); closeUsage(); document.body.classList.add('guide'); document.body.classList.remove('drawer');
   showGuide(); $('guide').scrollTop = 0;
 }
 function closeGuide() {
@@ -1898,7 +1941,7 @@ function closeGuide() {
 }
 $('guidebtn').onclick = () => { if (onGuide()) return closeGuide(); if (location.hash === '#guide') openGuide(); else location.hash = 'guide'; };
 // Rail buttons show what is open: every page switch toggles a body class, so one observer covers all the ways in and out (button, hash, Close, tour).
-const railState = () => { $('projbtn').setAttribute('aria-pressed', String(onProjects())); $('setbtn').setAttribute('aria-pressed', String(onSettings())); $('guidebtn').setAttribute('aria-pressed', String(onGuide())); $('todobtn').setAttribute('aria-pressed', String(onTodos())); $('ideabtn').setAttribute('aria-pressed', String(onIdeas())); $('deskbtn').setAttribute('aria-pressed', String(onDesktop())); };
+const railState = () => { $('projbtn').setAttribute('aria-pressed', String(onProjects())); $('setbtn').setAttribute('aria-pressed', String(onSettings())); $('guidebtn').setAttribute('aria-pressed', String(onGuide())); $('todobtn').setAttribute('aria-pressed', String(onTodos())); $('permbtn').setAttribute('aria-pressed', String(onPerms())); $('ideabtn').setAttribute('aria-pressed', String(onIdeas())); $('deskbtn').setAttribute('aria-pressed', String(onDesktop())); };
 new MutationObserver(railState).observe(document.body, { attributes: true, attributeFilter: ['class'] }); railState();
 $('guide').onclick = (e) => { const g = e.target.closest('[data-gtour]'); if (g) return startTour(g.dataset.gtour); if (e.target.closest('[data-gclose]')) return closeGuide(); if (e.target.closest('[data-gdrawer]')) document.body.classList.add('drawer'); };
 const note = (html, err) => { setNote = { tab: setTab, html, err }; };
@@ -2084,7 +2127,7 @@ function showTodos() {
   if (oldxOpen) $('todos').querySelector('.td-oldx')?.setAttribute('open', '');
 }
 function openTodos() {
-  closeSettings(); closeProjects(); closeGuide(); closeIdeas(); closeDesktop(); closeUsage(); document.body.classList.add('todos'); document.body.classList.remove('drawer');
+  closeSettings(); closeProjects(); closeGuide(); closePerms(); closeIdeas(); closeDesktop(); closeUsage(); document.body.classList.add('todos'); document.body.classList.remove('drawer');
   if (todos) showTodos(); loadTodos(); $('todos').scrollTop = 0;
 }
 function closeTodos() {
@@ -2218,7 +2261,7 @@ function showIdeas(force) {
   $('ideatext').value = draftText; box.scrollTop = y;
 }
 function openIdeas(id) {
-  closeSettings(); closeProjects(); closeGuide(); closeTodos(); closeDesktop(); closeUsage(); document.body.classList.add('ideas'); document.body.classList.remove('drawer');
+  closeSettings(); closeProjects(); closeGuide(); closeTodos(); closePerms(); closeDesktop(); closeUsage(); document.body.classList.add('ideas'); document.body.classList.remove('drawer');
   if (id) { ideaOpen.add(id); }
   showIdeas(); loadIdeas().then(() => { if (id) document.getElementById('idea-' + id)?.scrollIntoView({ block: 'start' }); });
 }

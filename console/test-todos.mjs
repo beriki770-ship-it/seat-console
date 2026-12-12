@@ -221,6 +221,21 @@ async function telegramE2E() {
     await wait(() => /DELIVERY FAILED to [^:]*: unknown conversation no-such-conv/.test(fs.readFileSync(log, 'utf8')));
     assert.match(fs.readFileSync(path.join(DATA, 'server.log'), 'utf8'), /\[todos\] handoff [0-9a-f]{6} -> no-such- FAILED/);
     console.log('test-todos: handoff approve -> delivered once, reject -> nothing, failure -> told OK');
+    // approval explanation: the stubbed claude -p haiku call explains the request -> console_perm_why in the log, on GET /api/perms,
+    // and the already-sent Telegram card is edited to carry the line with its Allow/Deny buttons kept; /api/permission drops it from the list
+    const pw = await req('POST', '/api/send', { seat: 'ops', text: 'perm-why check', mode: 'auto', cwd: WORK }, TOKEN), PC = JSON.parse(pw.body).conversationId, plog = path.join(DATA, 'logs', 'ops', PC + '.jsonl');
+    await wait(() => fs.existsSync(plog) && /"type":"console_perm_why"[^\n]*FAKE-WHY: the agent wants to Bash for the test\./.test(fs.readFileSync(plog, 'utf8')));
+    assert.match(fs.readFileSync(plog, 'utf8'), /"type":"console_perm"[^\n]*"explaining":true/);
+    const open = JSON.parse((await req('GET', '/api/perms')).body).perms.filter((p) => p.convId === PC);
+    assert.equal(open.length, 1); assert.equal(open[0].tool, 'Bash'); assert.equal(open[0].preview, 'echo fake'); assert.equal(open[0].seat, 'ops'); assert.match(open[0].why, /^FAKE-WHY/);
+    await wait(() => calls.some((c) => c.method === 'editMessageText' && /FAKE-WHY/.test(c.body.text || '')));
+    const card = calls.find((c) => c.method === 'sendMessage' && /echo fake/.test(c.body.text || '')), ed = calls.find((c) => c.method === 'editMessageText' && /FAKE-WHY/.test(c.body.text || '')).body;
+    assert.equal(ed.message_id, 500 + calls.filter((c) => c.method === 'sendMessage').indexOf(card) + 1, 'the perm card itself is edited');
+    assert.deepEqual(ed.reply_markup, card.body.reply_markup, 'buttons kept'); assert.ok(/💡 <i>FAKE-WHY/.test(ed.text) && /<pre>echo fake<\/pre>/.test(ed.text), ed.text);
+    assert.equal((await req('POST', '/api/permission', { conversationId: PC, requestId: open[0].requestId, allow: true }, TOKEN)).code, 200);
+    assert.equal(JSON.parse((await req('GET', '/api/perms')).body).perms.filter((p) => p.convId === PC).length, 0, 'answered = off the list');
+    await wait(() => /allowed: echo: perm-why check/.test(fs.readFileSync(plog, 'utf8')));
+    console.log('test-todos: approval explanation -> log + GET /api/perms + Telegram edit, answered -> dropped OK');
   } catch (e) { try { console.log(fs.readFileSync(path.join(DATA, 'server.log'), 'utf8').slice(-3000)); console.log('getUpdates', calls.filter((c) => c.method === 'getUpdates').length, JSON.stringify(calls.filter((c) => c.method === 'getUpdates').slice(-2).map((c) => c.body))); console.log(JSON.stringify(calls.filter((c) => c.method !== 'getUpdates').map((c) => [c.method, c.body.text]).slice(-8))); } catch {} throw e; }
   finally { srv.kill(); api.close(); await sleep(300); fs.rmSync(WORK, { recursive: true, force: true }); if (OWN_SEATS) fs.rmSync(ROOT_SEATS, { force: true }); }
 }

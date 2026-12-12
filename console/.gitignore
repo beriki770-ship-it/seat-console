@@ -18,6 +18,7 @@ usage-seats.json
 usage-scan.lock
 data/client-log.jsonl
 todos.jsonl
+todo-files/
 ideas.jsonl
 ideas-media/
 snippets.json

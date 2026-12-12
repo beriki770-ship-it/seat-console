@@ -261,6 +261,7 @@ pre code { background:none; padding:0; }
 .perm { border:2px solid var(--run); border-radius:12px; padding:10px 14px; }
 .perm .acts { display:flex; gap:10px; margin-top:8px; }
 .perm .acts button { min-height:40px; padding:6px 18px; }
+.permwhy { margin-top:4px; font-size:13px; } .permwhy.wait { color:var(--mute); font-style:italic; }   /* the one-line "what for" under the card's title */
 .result, .note { font-size:12px; color:var(--mute); text-align:center; }
 .note.err { color:var(--warn); }
 .empty { margin:auto; color:var(--mute); }
@@ -937,6 +938,15 @@ body.todos #todos { display:block; flex:1; min-height:0; overflow:auto; padding:
 .td-sec-agent { padding-top:14px; border-top:1px solid var(--line); }   /* the agents' own reminders: set apart from what waits on the user */
 .td-old > summary { cursor:pointer; color:var(--mute); padding:14px 0; border-top:1px solid var(--line); }
 @media (max-width: 700px) { body.todos #todos { padding:12px 16px 48px; } }
+/* ---- Approvals (#perms, app.js showPerms): the My tasks page again, its .td rows; only the command preview is its own ---- */
+#perms { display:none; }
+body.perms main > :not(#perms) { display:none !important; }
+body.perms #perms { display:block; flex:1; min-height:0; overflow:auto; padding:20px 24px 64px; }
+.pwin { grid-column:2; font-size:12.5px; }
+.pwin summary { cursor:pointer; list-style:none; } .pwin summary::-webkit-details-marker { display:none; }
+.pwin summary code { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; white-space:pre-wrap; word-break:break-all; color:var(--mute); }   /* 1-2 lines; a tap opens the whole input */
+.pwin[open] summary code { display:none; } .pwin[open] summary::after { content:'▴'; color:var(--mute); } .pwin pre { margin:2px 0; max-height:320px; overflow:auto; white-space:pre-wrap; word-break:break-all; }
+@media (max-width: 700px) { body.perms #perms { padding:12px 16px 48px; } #perms .td-note button { min-height:44px; } }
 /* ---- Ideas (#ideas, app.js showIdeas): takes over main like My tasks. The capture box is the page's one big thing (thumb-sized buttons on a phone);
    below it the prepared ideas, one folding card each, grouped under their project; done / archived folded at the end ---- */
 #ideas { display:none; }
