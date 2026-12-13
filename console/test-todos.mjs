@@ -155,6 +155,18 @@ async function telegramE2E() {
     const sent = await req('POST', '/api/send', { seat: SEAT, text: 'hello', mode: 'auto', cwd: WORK }, TOKEN); assert.equal(sent.code, 200, sent.body);
     const conv = JSON.parse(sent.body).conversationId, TF = path.join(DATA, 'todos.jsonl'), log = path.join(DATA, 'logs', SEAT, conv + '.jsonl');
     await wait(() => fs.existsSync(log) && /echo: hello/.test(fs.readFileSync(log, 'utf8')));
+    { // a seat starts a console project itself; the CLI waits for the server's answer (created / refused)
+      const PD = path.join(WORK, 'proj'); fs.mkdirSync(PD); const BF = path.join(WORK, 'brief.md'); fs.writeFileSync(BF, 'Build the thing.\nTwo lines of brief.');
+      const pcli = (...a) => execFileSync(process.execPath, [path.join(HERE, 'todos.mjs'), 'project', ...a], { env: { ...process.env, SEAT_TODOS: TF, SEAT_CONV: conv, SEAT_STATE: path.join(DATA, 'state.json') }, stdio: 'pipe' }).toString();
+      const out = pcli('Demo project', '--brief-file', BF, '--dir', PD);
+      const pid = /^project ([0-9a-f]{8}) "Demo project" created in /.exec(out)?.[1]; assert.ok(pid, out);
+      const st = JSON.parse(fs.readFileSync(path.join(DATA, 'state.json'), 'utf8')); assert.equal(st.multi[pid].brief, 'Build the thing.\nTwo lines of brief.'); assert.equal(st.multi[pid].dir, PD);
+      assert.equal(readTodos(TF).length, 0, 'a project request must not show up as a task');
+      assert.throws(() => pcli('Again', '--brief', 'x', '--dir', PD), (e) => /project not created: a multi-sided project already runs in/.test(String(e.stderr)));
+      assert.throws(() => pcli('No brief'), (e) => /usage: project/.test(String(e.stderr)));
+      assert.equal((await req('POST', '/api/multi', { action: 'cancel', id: pid }, TOKEN)).code, 200);
+      console.log('test-todos: project via CLI -> created (planning), duplicate dir refused, no task on the board OK');
+    }
     const tid = addTodo(TF, conv, 'Upload the screenshot of Pages');
     // a task due in a week is not announced now (only from 2 h before its due time); the one due in an hour is
     addTodo(TF, conv, 'Far away task', new Date(Date.now() + 7 * 864e5).toISOString());

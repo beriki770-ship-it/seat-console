@@ -4,6 +4,8 @@
 // One append-only JSONL file for all conversations (<data>/todos.jsonl, env SEAT_TODOS; the asking conversation = env SEAT_CONV).
 //   CLI (the seats):  node todos.mjs add "<what the user has to do, where, why>" [--due <ISO time | +30m | +2h | +1d>] [--agent]   -> prints the id
 //   handoff <target> "<request>": an approval card; on the user's Approve the server delivers the request into the target conversation (resolveHandoff, server.mjs todoAct)
+//   project "<name>" --brief "<text>" | --brief-file <path> [--dir <abs path>]: a seat starts a multi-sided project in the console (the user 2026-12-13);
+//     the server creates it (projectReqTick, server.mjs), its planner writes the plan, the user still approves the plan before any task runs. The CLI waits for the outcome.
 //   --agent (kind 'agent'): a step the seat does itself later; at its due time the server sends it into the asking conversation and closes it (server.mjs todoAgentTick), no Telegram
 //   Library (server): readTodos(file), addTodo(file, conv, what, due), markTodo(file, id, 'done' | 'comment' | 'dismiss' | 'reopen', text), parseDue(s, now)
 // No --due = due one hour after it was added (DEFAULT_DUE_MS); the server nags on Telegram once an hour after that (server.mjs todoTick).
@@ -39,6 +41,13 @@ export function readTodos(file) {
     if (e.t === 'reopen') { delete x.doneAt; delete x.dismissedAt; delete x.auto; delete x.outcome; }
   }
   return [...map.values()].reverse();
+}
+// Project requests ride on the same log as {t:'project'} lines (readTodos skips them: they are no task). Oldest first.
+export function readProjectReqs(file) {
+  let raw = ''; try { raw = fs.readFileSync(file, 'utf8'); } catch { return []; }
+  const out = [];
+  for (const l of raw.split('\n')) { if (!l.trim()) continue; let e; try { e = JSON.parse(l); } catch { continue; } if (e?.t === 'project' && ID_RE.test(e.id)) out.push(e); }
+  return out;
 }
 function append(file, entry) {
   let lead = ''; try { const s = fs.statSync(file); if (s.size) { const fd = fs.openSync(file, 'r'), b = Buffer.alloc(1); try { fs.readSync(fd, b, 0, 1, s.size - 1); } finally { fs.closeSync(fd); } if (b[0] !== 10) lead = '\n'; } } catch {}
@@ -176,6 +185,26 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === fs.realpathSync(proces
       const label = (c) => `${c?.seat || '?'} «${String(c?.title || '').slice(0, 60)}»`;
       const id = addTodo(file, from, `${label(src)} → ${label(to)}: ${text.slice(0, 300)}${text.length > 300 ? '…' : ''}`, null, null, 'approval', process.env.SEAT_MULTI || null, { from, to: to.id, text: text.slice(0, 20000) });
       process.stdout.write(`${id} -> ${to.id} ${label(to)} (waits for the user's Approve)\n`);
+    } else if (cmd === 'project') {   // "if I ask an agent to start a project, it can really start it in the console"
+      const flag = (n) => { const i = rest.indexOf(n); if (i < 0) return null; const v = rest[i + 1]; rest.splice(i, 2); return v ?? ''; };
+      const briefFile = flag('--brief-file'), dir = flag('--dir'); let brief = flag('--brief');
+      if (rest.some((w) => w.startsWith('--'))) die(`unknown option ${rest.find((w) => w.startsWith('--'))}`);
+      const name = rest.join(' ').trim();
+      if (briefFile) { try { brief = fs.readFileSync(path.resolve(briefFile), 'utf8'); } catch (e) { die(`--brief-file: ${e.message}`); } }
+      if (!name || !String(brief || '').trim()) die('usage: project "<name>" --brief "<what the project must deliver>" | --brief-file <path> [--dir <absolute folder>]');
+      if (dir !== null && !path.isAbsolute(dir)) die('--dir must be an absolute path');
+      const taken = new Set([...readTodos(file).map((x) => x.id), ...readProjectReqs(file).map((x) => x.id)]);
+      let id; do id = crypto.randomBytes(3).toString('hex'); while (taken.has(id));
+      append(file, { t: 'project', id, ...(process.env.SEAT_CONV ? { conv: process.env.SEAT_CONV } : {}), name: name.slice(0, 120), brief: String(brief).trim().slice(0, 20000), ...(dir ? { dir } : {}) });
+      // The server sees the line within ~2 s (watchFile) and records the outcome in state.json projectReqs[id]: wait for it so the seat gets a real answer.
+      const stFile = process.env.SEAT_STATE || path.join(path.dirname(file), 'state.json');
+      for (let i = 0; i < 40; i++) {
+        let r = null; try { r = JSON.parse(fs.readFileSync(stFile, 'utf8')).projectReqs?.[id]; } catch {}
+        if (r?.error) die(`project not created: ${r.error}`);
+        if (r?.pid) { process.stdout.write(`project ${r.pid} "${name}" created in ${r.dir}: its planner is writing the plan now; the user approves the plan (Projects view / Telegram) before any task runs\n`); process.exit(0); }
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+      }
+      die(`request ${id} written, but the console did not answer within 20 s (is it running?); it is created as soon as the console reads the board`);
     } else if (cmd === 'done' || cmd === 'dismiss') {   // a seat closes its own task; a project's planner also those of its project
       const [id, ...why] = rest, x = readTodos(file).find((k) => k.id === id);
       if (!x) die(`no task ${id}`);
@@ -190,6 +219,6 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === fs.realpathSync(proces
       }
       markTodo(file, id, cmd, why.join(' '), {});
       process.stdout.write('ok\n');
-    } else die('usage: add "<what the user has to do, where, why>" [--due +2h | 2026-11-24T10:00] [--check "<command that exits 0 when done>"] [--approve = a yes/no for the user, closes only with their Approve/Reject] [--agent = a reminder for this conversation itself at --due, not for the user] [--file <path> | --link <url> = the full content (list, drafts) the user opens on the phone; the text itself max 600 chars] | handoff <console | project:<name> | dir:<path> | <conversation id>> "<request>" | done <id> "<how verified>" | dismiss <id> "<why>"');
+    } else die('usage: project "<name>" --brief "<text>" | --brief-file <path> [--dir <abs path>] | add "<what the user has to do, where, why>" [--due +2h | 2026-11-24T10:00] [--check "<command that exits 0 when done>"] [--approve = a yes/no for the user, closes only with their Approve/Reject] [--agent = a reminder for this conversation itself at --due, not for the user] [--file <path> | --link <url> = the full content (list, drafts) the user opens on the phone; the text itself max 600 chars] | handoff <console | project:<name> | dir:<path> | <conversation id>> "<request>" | done <id> "<how verified>" | dismiss <id> "<why>"');
   } catch (e) { die(e.message); }
 }

@@ -36,7 +36,7 @@ import { allowedDir, convProject, detectProject, gitInfo, handoffHead, newChatCw
 import { byProject, relatedFor } from './touched.mjs';
 import { createMulti, loadDisciplines, blockedUntil, isBg } from './multi.mjs';
 import { openIntents, settle as settleIntent, withUnknown, CLI_CMD as JOURNAL_CMD, CLI_PATH as JOURNAL_CLI } from './journal.mjs';
-import { readTodos, markTodo, addTodo, parseDue, checkTodos, ofProject, resolveHandoff } from './todos.mjs';
+import { readTodos, markTodo, addTodo, parseDue, checkTodos, ofProject, resolveHandoff, readProjectReqs } from './todos.mjs';
 import { createIdeas, digestDue } from './ideas.mjs';
 import { readCodexAccount, consumeCodexReset, codexModels } from './agents/codex-account.mjs';
 import { createVoice, geminiTranscribe, VOICE_PY, VOICE_MODELS, VOICE_LANGS, SMART_MODELS, VOICE_MAX, VOICE_MAX_SEC } from './voice.mjs';
@@ -255,7 +255,7 @@ const openElsewhere = (ids) => ids.filter(Boolean).flatMap((id) => openOf(id).ma
 const SNIPPETS_FILE = path.join(DATA, 'snippets.json');   // the composer's "@" snippets (slash.mjs), the owner's own text: gitignored like settings.json
 // The owner's task board (todos.mjs): seats add what only the owner can do; a seat's add is seen by polling the file's mtime, the page is told to reload.
 const TODOS_FILE = path.join(DATA, 'todos.jsonl'), TODOS_CLI = path.join(HERE, 'todos.mjs');
-fs.watchFile(TODOS_FILE, { interval: 2000 }, () => { sendAll({ todos: true }); setTimeout(() => { todoTick().catch(() => {}); todoAgentTick().catch(() => {}); }, 500); });
+fs.watchFile(TODOS_FILE, { interval: 2000 }, () => { sendAll({ todos: true }); projectReqTick(); setTimeout(() => { todoTick().catch(() => {}); todoAgentTick().catch(() => {}); }, 500); });
 function todosView() {
   const all = readTodos(TODOS_FILE).map(({ check, ...x }) => { const c = x.conv && convOf(x.conv); return { ...x, hasCheck: !!check, title: c?.title || null, seat: c?.seat || null }; });   // the check command never leaves the server
   return { open: all.filter((x) => !x.doneAt && !x.dismissedAt), done: all.filter((x) => x.doneAt).slice(0, 30), dismissed: all.filter((x) => x.dismissedAt).slice(0, 30) };
@@ -276,6 +276,21 @@ async function todoAct(id, action, text, extra = {}) {   // extra (Telegram only
 // The user approved a handoff card (todos.mjs handoff): the request goes into the target conversation (its live successor) through the normal send,
 // queued behind a running turn like any send. state.handoffSent: one delivery per card, even if an Approve is processed twice or the card reopened.
 state.handoffSent ??= {};
+// a seat starts a multi-sided project itself (`$SEAT_TODO_CLI project ...`, a {t:'project'} line on the board). Created here once per
+// request (state.projectReqs = the outcome the waiting CLI reads); the plan still waits for the user's approval like one started from the page.
+state.projectReqs ??= {};
+function projectReqTick() {
+  for (const q of readProjectReqs(TODOS_FILE)) {
+    if (state.projectReqs[q.id]) continue;
+    try {
+      if (multiOff()) throw new Error(multiOff());
+      const p = multi.create({ name: q.name, brief: q.brief, dir: q.dir });
+      state.projectReqs[q.id] = { pid: p.id, dir: p.dir, at: Date.now() };
+      console.log(`[multi] ${p.id} created by conv=${String(q.conv || '?').slice(0, 8)} (request ${q.id})`);
+    } catch (e) { state.projectReqs[q.id] = { error: String(e.message || e), at: Date.now() }; console.log(`[multi] project request ${q.id} refused: ${e.message}`); }
+    saveState(); broadcast({ multi: true });
+  }
+}
 async function handoffDeliver(x) {
   if (state.handoffSent[x.id]) return `(Already delivered at ${new Date(state.handoffSent[x.id]).toISOString()}, not sent again.)`;
   state.handoffSent[x.id] = Date.now(); saveState();   // first: a crash mid-send never delivers it twice
@@ -942,7 +957,7 @@ async function startProc(c) {
   const journalEnv = { SEAT_JOURNAL: journalOf(c.id), SEAT_JOURNAL_CLI: JOURNAL_CLI, SEAT_TODOS: TODOS_FILE, SEAT_TODO_CLI: TODOS_CLI, SEAT_CONV: c.id,
     ...(c.multi ? { SEAT_MULTI: c.multi.pid, SEAT_STATE: STATE_FILE, ...(c.multi.task === 'plan' ? { SEAT_MULTI_PLAN: c.multi.pid } : {}) } : {}) };   // a project's todos carry its pid; its planner may close them (todos.mjs CLI)
   // A step only the user can do gets lost in a long reply: it goes on their task board as well.
-  const TODO_RULE = 'When a step needs the user themselves (open or sign up for an account, log in, verify an email or phone, pay, sign, a call, a decision that blocks you), say it in the reply AND put it on their task board: `node "$SEAT_TODO_CLI" add "<what to do, where (URL), why>" --due <+30m | +2h | 2026-11-24T10:00> --check "<shell command>"` (one line, their language; --due = by when it has to be done, default one hour; past it they are reminded on Telegram every hour). Give --check when the result is machine-checkable (exit 0 = done, e.g. a `claude auth status` that shows the email, a curl that returns HTTP 200, `test -f <file>`): the console runs it every ~10 minutes and closes the task by itself. When you need a yes/no from the user BEFORE an irreversible or outward step (sending, publishing, paying, deleting), add the task with `--approve` (`node "$SEAT_TODO_CLI" add "<what to approve, with the exact item or link>" --approve`); the text holds at most 600 characters (longer is refused), so a long list (changes, drafts) goes in a file: add `--file <path>` (sent to their Telegram under the card) or `--link <url>` and wait for the APPROVED / REJECTED message instead of asking in chat; do not do the step before APPROVED arrives. For a step YOU must do yourself later (check back after a review, retry after a wait), do not put it on the user: schedule it with `node "$SEAT_TODO_CLI" add "<what you will do>" --agent --due <when>`; at that time the console sends it into this conversation by itself and the user is not notified. When they tick it or comment, you get a message in this conversation; continue from there. When you later see the step was done (they tell you, or you verify it), close it yourself: `node "$SEAT_TODO_CLI" done <id> "<evidence>"` (`dismiss <id> "<why>"` if it no longer matters). When a change you found belongs to ANOTHER conversation (the Seat Console itself, another project), do not ask the user to forward it: send it there with `node "$SEAT_TODO_CLI" handoff <console | project:<name> | dir:<absolute path> | <conversation id>> "<the change request, self-contained>"`; the user approves the card, then the console delivers it and you get APPROVED / REJECTED here.'.replaceAll('node "$SEAT_TODO_CLI"', `node "${TODOS_CLI}"`);   // the absolute path: the same command in bash, cmd and PowerShell (as JOURNAL_RULE)
+  const TODO_RULE = 'When a step needs the user themselves (open or sign up for an account, log in, verify an email or phone, pay, sign, a call, a decision that blocks you), say it in the reply AND put it on their task board: `node "$SEAT_TODO_CLI" add "<what to do, where (URL), why>" --due <+30m | +2h | 2026-11-24T10:00> --check "<shell command>"` (one line, their language; --due = by when it has to be done, default one hour; past it they are reminded on Telegram every hour). Give --check when the result is machine-checkable (exit 0 = done, e.g. a `claude auth status` that shows the email, a curl that returns HTTP 200, `test -f <file>`): the console runs it every ~10 minutes and closes the task by itself. When you need a yes/no from the user BEFORE an irreversible or outward step (sending, publishing, paying, deleting), add the task with `--approve` (`node "$SEAT_TODO_CLI" add "<what to approve, with the exact item or link>" --approve`); the text holds at most 600 characters (longer is refused), so a long list (changes, drafts) goes in a file: add `--file <path>` (sent to their Telegram under the card) or `--link <url>` and wait for the APPROVED / REJECTED message instead of asking in chat; do not do the step before APPROVED arrives. For a step YOU must do yourself later (check back after a review, retry after a wait), do not put it on the user: schedule it with `node "$SEAT_TODO_CLI" add "<what you will do>" --agent --due <when>`; at that time the console sends it into this conversation by itself and the user is not notified. When they tick it or comment, you get a message in this conversation; continue from there. When you later see the step was done (they tell you, or you verify it), close it yourself: `node "$SEAT_TODO_CLI" done <id> "<evidence>"` (`dismiss <id> "<why>"` if it no longer matters). When a change you found belongs to ANOTHER conversation (the Seat Console itself, another project), do not ask the user to forward it: send it there with `node "$SEAT_TODO_CLI" handoff <console | project:<name> | dir:<absolute path> | <conversation id>> "<the change request, self-contained>"`; the user approves the card, then the console delivers it and you get APPROVED / REJECTED here. When the user asks you to start (run, open) a project in the console, start it yourself: write the brief to a file and run `node "$SEAT_TODO_CLI" project "<name>" --brief-file <path> [--dir <absolute project folder>]`; it prints the project id, the console\'s planner writes the plan and the user approves it in the Projects view before any task runs.'.replaceAll('node "$SEAT_TODO_CLI"', `node "${TODOS_CLI}"`);   // the absolute path: the same command in bash, cmd and PowerShell (as JOURNAL_RULE)
   const ending = 'End every final reply with one last line that starts with "Summary:" — at most 3 short sentences: what was done, the result, and what (if anything) is needed from the user.';
   const role = rem ? `You are a Claude session on the remote machine '${rem.name}', driven from the user's Seat Console. ${ending}`
     : `You are the '${c.seat}' seat (${SEATS[c.seat].email}) in the user's multi-seat setup. Your area: ${SEATS[c.seat].role}. Prefer work in that area, but a task the user sends you explicitly is always yours to do. ${JOURNAL_RULE} ${TODO_RULE} ${ending}`;
@@ -1479,6 +1494,7 @@ const multi = createMulti({ state, save: saveState, broadcast: () => broadcast({
     tg.send(lines.join('\n'), kind === 'plan-ready' ? [[{ text: '✅ ' + t('bot.multi.approve'), callback_data: `x:${p.id}` }]] : null).catch(notifyFailed);
   },
 } });
+projectReqTick();   // requests written while the console was down (needs `multi` above)
 
 // ---- routines: recurring prompts that only ASK at their due time (Telegram buttons) and start on the user's tap, never unattended (routines.mjs) ----
 const routines = createRoutines({ file: ROUTINES_FILE, state, save: saveState, deps: {
