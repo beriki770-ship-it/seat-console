@@ -98,7 +98,7 @@ Write two files:
    Each "brief" must be SELF-CONTAINED: the seat that runs it sees only that brief and the files in the project folder. Name exact files/folders it owns, the interfaces it must match, and what "done" means.
    "check": a shell command run in the project folder that exits 0 only when this task's output is right (its tests, a build, a file that must exist, a grep). Give one wherever the result is machine-checkable; it runs before an independent reviewer, and a non-zero exit sends the task back to its seat.
    Keep tasks few and big (one per discipline is often enough); add a dependency only when a task really needs another's output.
-
+${p.adopted?.length ? `   ALREADY RUNNING (conversations adopted into this project, the console did not start them): ${p.adopted.map((t) => `${t.id} (${t.title}, ${t.discipline})`).join('; ')}. Keep these ids in plan.json with that discipline, do not plan their work again; plan the rest around them.\n` : ''}
 Then end your reply with a 3-line summary of the plan. The user approves it before anything runs.`;
 
 export const planFixPrompt = (err) => `The console could not use .multi/plan.json: ${err}\nFix .multi/plan.json (and PLAN.md if needed) and reply with a short summary. Do not build anything yet.`;
@@ -128,6 +128,7 @@ Rules:
 export const retryPrompt = (t) => `Continue task ${t.id} (${t.title}) from where it stopped: check what is already on disk, finish it, and write .multi/out/${t.id}.md when it is done.`;
 
 const GATES = new Set(['review', 'testing']);   // disciplines whose FAIL is about the work of the tasks they depend on
+const PRE = new Set(['planning', 'plan-error', 'plan-ready']);   // not approved yet: p.tasks is (at most) the plan, adopted tasks wait on p.adopted
 export const PLANNER_RETRIES = 2;   // planner restarts of one needs-you task before it must go to the user
 export const MAX_FIXES = 2;   // fix rounds after a failed verification; the next FAIL goes to the user (needs-you)
 const MAX_REVIEW_TRIES = 2;   // reviewers that could not run (API error, quota, a question) before the task goes to the user; not a fix round
@@ -313,7 +314,7 @@ export function createMulti({ state, save, broadcast, deps }) {
   }
 
   // A conversation of a project settled (its turn and its background work are over) or ended on an error.
-  function settled(c, { error = null, needsAnswer = false, turnAt = 0, text = '' } = {}) {
+  function settled(c, { error = null, needsAnswer = false, turnAt = 0, text = '', adopt = false } = {}) {   // adopt: an idle conversation just adopted (adopt())
     const p = c.multi && state.multi[c.multi.pid]; if (!p) return;
     const key = c.multi.task;
     if (key === 'plan') {
@@ -355,7 +356,7 @@ export function createMulti({ state, save, broadcast, deps }) {
       const reasons = Array.isArray(v?.reasons) && v.reasons.length ? v.reasons.map(String) : [v ? 'reviewer verdict: ' + String(v.verdict) + ' without reasons' : 'reviewer gave no verdict'];
       return failed(p, t, 'The independent reviewer (' + reviewFile(p.dir, t.id, t.reviewKey) + ') found:\n' + reasons.map((r) => '- ' + r).join('\n'));
     }
-    const t = p.tasks.find((x) => x.id === key);
+    const t = (PRE.has(p.status) ? p.adopted || [] : p.tasks).find((x) => x.id === key);   // before approval an adopted conversation's task waits on p.adopted (p.tasks = the plan)
     if (t && t.fixFor && t.status === 'done' && c.id === t.conv) return ownerAnswered(p, t);   // an owner's turn on a gate's findings is over (an error or question too: the gate re-checks)
     if (t && t.routed && c.id === t.conv) { t.routed = undefined; if (t.status === 'done') { t.doneAt = Date.now(); persist(p); return; } }   // the user's own request via the planner: no changed-after-PASS warning
     if (t && t.status === 'done' && c.id === t.conv && !error) return changedAfterDone(p, t, turnAt);   // a finished task was asked for more
@@ -364,7 +365,7 @@ export function createMulti({ state, save, broadcast, deps }) {
     t.error = error || undefined;
     // Token economy: a task that stopped unfinished in a conversation already past the threshold continues in a FRESH conversation on the
     // same seat (the long one would re-read its whole history from the cache on every turn). Not for errors or questions to the user; capped.
-    if (t.status === 'stuck' && freshIfLong(t) && (t.freshCount || 0) <= FRESH_MAX) t.status = 'pending';
+    if (t.status === 'stuck' && !adopt && freshIfLong(t) && (t.freshCount || 0) <= FRESH_MAX) t.status = 'pending';   // adopting must not start a fresh conversation by itself
     persist(p); if (t.status === 'verifying' || t.status === 'pending') tick();
     // its own Telegram message is gone (a background conversation): the planner hears it, with the end of the reply (the question itself)
     if (['error', 'needs-answer', 'stuck'].includes(t.status)) alert(p, true, `${t.id} (${t.title}) is ${t.status.toUpperCase()}: ${t.status === 'error' ? t.error : t.status === 'needs-answer' ? 'it asks a question' : 'its turn ended without the out file and without a question'}. Its last reply ends: "${String(text || '').replace(/\s+/g, ' ').slice(-1200)}". A route.json text entry for it answers it and lets it continue.`);
@@ -553,13 +554,16 @@ Handle what you can yourself through .multi/route.json (see the note below): ans
     const p = state.multi[id]; if (!p) throw new Error('unknown project');
     if (p.status !== 'plan-ready') throw new Error('nothing to approve (status ' + p.status + ')');
     p.tasks = validatePlan(JSON.parse(fs.readFileSync(path.join(p.dir, '.multi', 'plan.json'), 'utf8')), deps.map, deps.models?.() || {});   // the plan as it is NOW (the user may have changed it with the planner)
+    // Adopted conversations (adopt()) keep their conversation and state instead of a fresh dispatch; one the planner left out of plan.json is still followed.
+    for (const a of p.adopted || []) { const { id: aid, title: _t, discipline: _d, deps: _p, brief: _b, model: _m, check: _c, ...run } = a, t = p.tasks.find((x) => x.id === aid); if (t) Object.assign(t, run); else p.tasks.push(a); }
+    p.adopted = undefined;
     p.status = 'running'; persist(p); tick();
     return p;
   }
 
   // A new task on an approved (or ready) plan (more work on a finished project without a new run). validatePlan over the
   // whole list = the same id/discipline/brief/deps/cycle rules and task shape as plan.json; a finished project runs again, integration included.
-  function addTask(id, raw = {}) {
+  function addTask(id, raw = {}, attach = null) {   // attach: { conv, seat, status, adopted } of an adopted conversation (adopt()): set before tick(), so it is never dispatched
     const p = state.multi[id]; if (!p) throw new Error('unknown project');
     if (!['running', 'done', 'integrating', 'integrate-error', 'plan-ready'].includes(p.status)) throw new Error('tasks cannot be added now (' + p.status + ')');
     let tid = String(raw.id || '').trim();
@@ -573,11 +577,50 @@ Handle what you can yourself through .multi/route.json (see the note below): ans
     const pf = path.join(p.dir, '.multi', 'plan.json');
     try { const j = JSON.parse(fs.readFileSync(pf, 'utf8')); (Array.isArray(j) ? j : j.tasks).push(entry); fs.writeFileSync(pf, JSON.stringify(j, null, 2) + '\n'); }
     catch (e) { if (p.status === 'plan-ready') throw new Error('plan.json: ' + e.message); deps.log?.(`[multi] ${p.id} add ${tid}: plan.json not updated: ${e.message}`); }
+    if (attach) Object.assign(t, attach);
     p.tasks.push(t);
     if (['done', 'integrating', 'integrate-error'].includes(p.status)) { p.status = 'running'; p.integrateSent = false; p.integrateConv = null; }   // as retry() reopening a done task: the integration is redone after it
     deps.log?.(`[multi] ${p.id} task added: ${tid} (${t.discipline})`);
     persist(p); tick();
     return p;
+  }
+
+  // "if someone already started work and did not do it in a project, he can put the conversations he sent to work into the project".
+  // list = [{ c: a conversation (state.conversations entry), text: the handoff request that sent it the work, or '' }] -> [{ conv, task } | { conv, error }].
+  // Adopting starts nothing: the task keeps its conversation. A working one settles like any task when its turn ends; an idle one goes through
+  // settled() now, exactly as a task whose turn just ended (an out file -> verification, else stuck/needs-answer -> the planner hears it).
+  // Before approval the tasks wait on p.adopted (approve() rebuilds p.tasks from plan.json, then puts them back with their conversations) and
+  // the planner is told to keep their ids. c.multi is set here; SEAT_MULTI reaches the conversation's process only at its next spawn (server.mjs).
+  function adopt(id, list) {
+    const p = state.multi[id]; if (!p) throw new Error('unknown project');
+    if (p.status === 'done' || p.status === 'cancelled') throw new Error('the project is ' + p.status);
+    const pre = PRE.has(p.status), res = [], added = [];
+    for (const { c, text } of list) {
+      try {
+        if (c.id === p.planConv || c.id === p.integrateConv) throw new Error('it is this project\'s own planner or integration');
+        if (c.multi) throw new Error('it is already in project ' + c.multi.pid);
+        // The discipline whose seat it already runs on (a work discipline before a gate). None: one of the owner seat's, else the first in the map;
+        // the task keeps its real seat, and only a fresh start (Retry, a long conversation) would move it to that discipline's seat.
+        const ds = Object.keys(deps.map), discipline = ds.find((d) => deps.map[d] === c.seat && !GATES.has(d)) || ds.find((d) => deps.map[d] === c.seat) || ds.find((d) => deps.map[d] === p.owner && !GATES.has(d)) || ds[0];
+        const title = String(c.title || '').replace(/\s+/g, ' ').trim().slice(0, 120) || 'conversation ' + c.id.slice(0, 8);
+        const taken = (x) => x === 'plan' || x === 'integrate' || p.tasks.some((t) => t.id === x) || (p.adopted || []).some((t) => t.id === x);   // plan/integrate are settled()'s own keys
+        const base = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 34).replace(/-+$/, '') || 'conv-' + c.id.slice(0, 8).toLowerCase();   // a Hebrew title: its conversation id
+        let tid = base; for (let i = 2; taken(tid); i++) tid = `${base}-${i}`;
+        const entry = { id: tid, title, discipline, deps: [], brief: `Adopted ${new Date(now()).toISOString().slice(0, 10)}: conversation ${c.id} was already doing this work before it joined the project.${text ? '\nThe request it was sent:\n' + String(text).slice(0, 3000) : ''}` };
+        const attach = { conv: c.id, seat: c.seat, status: 'running', adopted: true };
+        const t = pre ? Object.assign(validatePlan([entry], deps.map, deps.models?.() || {})[0], attach) : addTask(p.id, entry, attach).tasks.find((x) => x.id === tid);
+        if (pre) (p.adopted ||= []).push(t);
+        c.multi = { pid: p.id, task: tid }; added.push(t); res.push({ conv: c.id, task: tid });
+        if (!deps.working?.(c.id)) settled(c, { adopt: true });   // idle: as if its turn had just ended
+      } catch (e) { res.push({ conv: c.id, error: String(e.message || e) }); }
+    }
+    if (!added.length) return res;
+    deps.log?.(`[multi] ${p.id} adopted: ${added.map((t) => `${t.id}=${t.conv}`).join(', ')}`);
+    const text = `Conversations were ADOPTED into this project as tasks (they were already working before it; the console started nothing): ${added.map((t) => `${t.id} (${t.title}) -> ${t.seat}, conversation ${t.conv}, ${t.status}`).join('; ')}. ` + (pre ? `Keep these task ids in ${path.join(p.dir, '.multi', 'plan.json')} with the same discipline, do not plan their work again, plan the rest around them; on approval they keep their conversations.` : 'Their brief is only the request they were sent; give one a fuller instruction through route.json if it needs one.');
+    if (pre && !p.planConv) (p.events ||= []).push({ at: now(), block: true, text });   // project --adopt: the planner's first send may still be in flight; flushEvents sends this once planConv is set (planPrompt names them if it was not sent yet)
+    else alert(p, pre, text);
+    persist(p);
+    return res;
   }
 
   // Retry: an errored/stuck task goes back to pending (its own conversation, its own seat); a failed plan or integration is asked again.
@@ -641,5 +684,5 @@ Handle what you can yourself through .multi/route.json (see the note below): ans
   }
 
   const view = () => Object.values(state.multi).sort((a, b) => b.createdAt - a.createdAt).map(({ brief, ...p }) => ({ ...p, tasks: p.tasks.map(({ brief: _, fix: _f, ...t }) => ({ ...t, unknownActions: deps.unknownCount?.([t.conv, ...(t.prevConvs || [])]) || 0 })) }));
-  return { create, approve, addTask, retry, skip, cancel, settled, tick, view, routeNote, find: (short) => Object.values(state.multi).find((p) => p.id.startsWith(short)) };
+  return { create, approve, addTask, adopt, retry, skip, cancel, settled, tick, view, routeNote, find: (short) => Object.values(state.multi).find((p) => p.id.startsWith(short)) };
 }

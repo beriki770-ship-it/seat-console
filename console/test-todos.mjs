@@ -233,6 +233,20 @@ async function telegramE2E() {
     await wait(() => /DELIVERY FAILED to [^:]*: unknown conversation no-such-conv/.test(fs.readFileSync(log, 'utf8')));
     assert.match(fs.readFileSync(path.join(DATA, 'server.log'), 'utf8'), /\[todos\] handoff [0-9a-f]{6} -> no-such- FAILED/);
     console.log('test-todos: handoff approve -> delivered once, reject -> nothing, failure -> told OK');
+    { // project --adopt sent: the conversations this one handed work to (approved handoffs above) become the project's tasks
+      const PD2 = path.join(WORK, 'proj-adopt'); fs.mkdirSync(PD2);
+      const acli = (...a) => execFileSync(process.execPath, [path.join(HERE, 'todos.mjs'), ...a], { env: { ...process.env, SEAT_TODOS: TF, SEAT_CONV: conv, SEAT_STATE: path.join(DATA, 'state.json') }, stdio: 'pipe' }).toString();
+      const out = acli('project', 'Adopt demo', '--brief', 'Finish what was handed off.', '--dir', PD2, '--adopt', 'sent');
+      const pid = /^project ([0-9a-f]{8}) "Adopt demo" created in /.exec(out)?.[1]; assert.ok(pid, out);
+      const task = new RegExp(`^${TGT} adopted as task ([a-z0-9-]+)$`, 'm').exec(out)?.[1]; assert.ok(task, out);
+      assert.match(out, /^no-such-conv refused: unknown conversation$/m, 'the approved handoff to a missing conversation is refused, not dropped');
+      const st = JSON.parse(fs.readFileSync(path.join(DATA, 'state.json'), 'utf8')), a = st.multi[pid].adopted?.find((t) => t.id === task);
+      assert.deepEqual(st.conversations[TGT].multi, { pid, task });
+      assert.ok(a && a.conv === TGT && a.seat === SEAT && /HANDOFF-BODY build the thing fully/.test(a.brief), JSON.stringify(st.multi[pid]));
+      assert.throws(() => acli('adopt', pid.slice(0, 6), conv.slice(0, 8)), (e) => /refused: that is the requesting conversation itself/.test(String(e.stdout)));
+      assert.equal((await req('POST', '/api/multi', { action: 'cancel', id: pid }, TOKEN)).code, 200);
+      console.log('test-todos: project --adopt sent -> the handed-off conversation is a task with its conversation, self refused OK');
+    }
     // approval explanation: the stubbed claude -p haiku call explains the request -> console_perm_why in the log, on GET /api/perms,
     // and the already-sent Telegram card is edited to carry the line with its Allow/Deny buttons kept; /api/permission drops it from the list
     const pw = await req('POST', '/api/send', { seat: 'ops', text: 'perm-why check', mode: 'auto', cwd: WORK }, TOKEN), PC = JSON.parse(pw.body).conversationId, plog = path.join(DATA, 'logs', 'ops', PC + '.jsonl');

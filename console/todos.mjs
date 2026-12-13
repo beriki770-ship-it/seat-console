@@ -6,6 +6,7 @@
 //   handoff <target> "<request>": an approval card; on the user's Approve the server delivers the request into the target conversation (resolveHandoff, server.mjs todoAct)
 //   project "<name>" --brief "<text>" | --brief-file <path> [--dir <abs path>]: a seat starts a multi-sided project in the console (the user 2026-12-13);
 //     the server creates it (projectReqTick, server.mjs), its planner writes the plan, the user still approves the plan before any task runs. The CLI waits for the outcome.
+//   project ... --adopt sent|<conv>[,<conv>] / adopt <project id> sent|<conv>[,<conv>]: conversations this one already handed work to become tasks of the project (multi.mjs adopt)
 //   --agent (kind 'agent'): a step the seat does itself later; at its due time the server sends it into the asking conversation and closes it (server.mjs todoAgentTick), no Telegram
 //   Library (server): readTodos(file), addTodo(file, conv, what, due), markTodo(file, id, 'done' | 'comment' | 'dismiss' | 'reopen', text), parseDue(s, now)
 // No --due = due one hour after it was added (DEFAULT_DUE_MS); the server nags on Telegram once an hour after that (server.mjs todoTick).
@@ -42,11 +43,11 @@ export function readTodos(file) {
   }
   return [...map.values()].reverse();
 }
-// Project requests ride on the same log as {t:'project'} lines (readTodos skips them: they are no task). Oldest first.
+// Project requests ride on the same log as {t:'project'} / {t:'adopt'} lines (readTodos skips them: they are no task). Oldest first.
 export function readProjectReqs(file) {
   let raw = ''; try { raw = fs.readFileSync(file, 'utf8'); } catch { return []; }
   const out = [];
-  for (const l of raw.split('\n')) { if (!l.trim()) continue; let e; try { e = JSON.parse(l); } catch { continue; } if (e?.t === 'project' && ID_RE.test(e.id)) out.push(e); }
+  for (const l of raw.split('\n')) { if (!l.trim()) continue; let e; try { e = JSON.parse(l); } catch { continue; } if ((e?.t === 'project' || e?.t === 'adopt') && ID_RE.test(e.id)) out.push(e); }
   return out;
 }
 function append(file, entry) {
@@ -158,6 +159,9 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === fs.realpathSync(proces
   const [cmd, ...rest] = process.argv.slice(2), file = process.env.SEAT_TODOS;
   const die = (m) => { process.stderr.write('todos: ' + m + '\n'); process.exit(1); };
   if (!file) die('SEAT_TODOS is not set (only a seat started by the Seat Console has a task board)');
+  // --adopt / adopt: 'sent' = the conversations this one handed work to (its approved handoffs), else conversation ids or unique prefixes
+  const adoptSpec = (s) => { if (s === 'sent') { if (!process.env.SEAT_CONV) die('adopt sent needs the sending conversation (SEAT_CONV)'); return 'sent'; } const l = String(s || '').split(',').map((x) => x.trim()).filter(Boolean); if (!l.length) die('adopt needs sent or conversation ids (comma-separated)'); return l; };
+  const adoptOut = (list) => list.map((a) => a.error ? `${a.conv} refused: ${a.error}` : `${a.conv} adopted as task ${a.task}`).join('\n') + '\n';
   try {
     if (cmd === 'add') {
       const flag = (n) => { const i = rest.indexOf(n); if (i < 0) return null; const v = rest[i + 1]; rest.splice(i, 2); return v ?? ''; };
@@ -187,24 +191,40 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === fs.realpathSync(proces
       process.stdout.write(`${id} -> ${to.id} ${label(to)} (waits for the user's Approve)\n`);
     } else if (cmd === 'project') {   // "if I ask an agent to start a project, it can really start it in the console"
       const flag = (n) => { const i = rest.indexOf(n); if (i < 0) return null; const v = rest[i + 1]; rest.splice(i, 2); return v ?? ''; };
-      const briefFile = flag('--brief-file'), dir = flag('--dir'); let brief = flag('--brief');
+      const briefFile = flag('--brief-file'), dir = flag('--dir'), adoptRaw = flag('--adopt'); let brief = flag('--brief');
       if (rest.some((w) => w.startsWith('--'))) die(`unknown option ${rest.find((w) => w.startsWith('--'))}`);
       const name = rest.join(' ').trim();
       if (briefFile) { try { brief = fs.readFileSync(path.resolve(briefFile), 'utf8'); } catch (e) { die(`--brief-file: ${e.message}`); } }
-      if (!name || !String(brief || '').trim()) die('usage: project "<name>" --brief "<what the project must deliver>" | --brief-file <path> [--dir <absolute folder>]');
+      if (!name || !String(brief || '').trim()) die('usage: project "<name>" --brief "<what the project must deliver>" | --brief-file <path> [--dir <absolute folder>] [--adopt sent | <conversation ids>]');
       if (dir !== null && !path.isAbsolute(dir)) die('--dir must be an absolute path');
+      const adopt = adoptRaw === null ? null : adoptSpec(adoptRaw);
       const taken = new Set([...readTodos(file).map((x) => x.id), ...readProjectReqs(file).map((x) => x.id)]);
       let id; do id = crypto.randomBytes(3).toString('hex'); while (taken.has(id));
-      append(file, { t: 'project', id, ...(process.env.SEAT_CONV ? { conv: process.env.SEAT_CONV } : {}), name: name.slice(0, 120), brief: String(brief).trim().slice(0, 20000), ...(dir ? { dir } : {}) });
+      append(file, { t: 'project', id, ...(process.env.SEAT_CONV ? { conv: process.env.SEAT_CONV } : {}), name: name.slice(0, 120), brief: String(brief).trim().slice(0, 20000), ...(dir ? { dir } : {}), ...(adopt ? { adopt } : {}) });
       // The server sees the line within ~2 s (watchFile) and records the outcome in state.json projectReqs[id]: wait for it so the seat gets a real answer.
       const stFile = process.env.SEAT_STATE || path.join(path.dirname(file), 'state.json');
       for (let i = 0; i < 40; i++) {
         let r = null; try { r = JSON.parse(fs.readFileSync(stFile, 'utf8')).projectReqs?.[id]; } catch {}
         if (r?.error) die(`project not created: ${r.error}`);
-        if (r?.pid) { process.stdout.write(`project ${r.pid} "${name}" created in ${r.dir}: its planner is writing the plan now; the user approves the plan (Projects view / Telegram) before any task runs\n`); process.exit(0); }
+        if (r?.pid) { process.stdout.write(`project ${r.pid} "${name}" created in ${r.dir}: its planner is writing the plan now; the user approves the plan (Projects view / Telegram) before any task runs\n` + (r.adopted ? adoptOut(r.adopted) : '')); process.exit(0); }
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
       }
       die(`request ${id} written, but the console did not answer within 20 s (is it running?); it is created as soon as the console reads the board`);
+    } else if (cmd === 'adopt') {   // the conversations this one already sent work to join an EXISTING project (server.mjs projectReqTick), same request/wait as project
+      const [pid, spec, ...more] = rest;
+      if (!pid || !spec || more.length) die('usage: adopt <project id or unique prefix> sent | <conversation id>[,<conversation id>...]');
+      const adopt = adoptSpec(spec);
+      const taken = new Set([...readTodos(file).map((x) => x.id), ...readProjectReqs(file).map((x) => x.id)]);
+      let id; do id = crypto.randomBytes(3).toString('hex'); while (taken.has(id));
+      append(file, { t: 'adopt', id, ...(process.env.SEAT_CONV ? { conv: process.env.SEAT_CONV } : {}), pid: pid.slice(0, 40), adopt });
+      const stFile = process.env.SEAT_STATE || path.join(path.dirname(file), 'state.json');
+      for (let i = 0; i < 40; i++) {
+        let r = null; try { r = JSON.parse(fs.readFileSync(stFile, 'utf8')).projectReqs?.[id]; } catch {}
+        if (r?.error) die(`nothing adopted: ${r.error}`);
+        if (r?.adopted) { process.stdout.write(`project ${r.pid}:\n` + adoptOut(r.adopted)); process.exit(r.adopted.some((a) => a.task) ? 0 : 1); }
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+      }
+      die(`request ${id} written, but the console did not answer within 20 s (is it running?); it is handled as soon as the console reads the board`);
     } else if (cmd === 'done' || cmd === 'dismiss') {   // a seat closes its own task; a project's planner also those of its project
       const [id, ...why] = rest, x = readTodos(file).find((k) => k.id === id);
       if (!x) die(`no task ${id}`);
@@ -219,6 +239,6 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === fs.realpathSync(proces
       }
       markTodo(file, id, cmd, why.join(' '), {});
       process.stdout.write('ok\n');
-    } else die('usage: project "<name>" --brief "<text>" | --brief-file <path> [--dir <abs path>] | add "<what the user has to do, where, why>" [--due +2h | 2026-11-24T10:00] [--check "<command that exits 0 when done>"] [--approve = a yes/no for the user, closes only with their Approve/Reject] [--agent = a reminder for this conversation itself at --due, not for the user] [--file <path> | --link <url> = the full content (list, drafts) the user opens on the phone; the text itself max 600 chars] | handoff <console | project:<name> | dir:<path> | <conversation id>> "<request>" | done <id> "<how verified>" | dismiss <id> "<why>"');
+    } else die('usage: project "<name>" --brief "<text>" | --brief-file <path> [--dir <abs path>] [--adopt sent | <conversation ids>] | adopt <project id> sent | <conversation ids> | add "<what the user has to do, where, why>" [--due +2h | 2026-11-24T10:00] [--check "<command that exits 0 when done>"] [--approve = a yes/no for the user, closes only with their Approve/Reject] [--agent = a reminder for this conversation itself at --due, not for the user] [--file <path> | --link <url> = the full content (list, drafts) the user opens on the phone; the text itself max 600 chars] | handoff <console | project:<name> | dir:<path> | <conversation id>> "<request>" | done <id> "<how verified>" | dismiss <id> "<why>"');
   } catch (e) { die(e.message); }
 }

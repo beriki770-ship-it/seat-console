@@ -592,5 +592,55 @@ assert.ok(!m.view()[0].brief && !m.view()[0].tasks.some((t) => t.brief), 'view s
   B.retry(q.id, 'b'); assert.deepEqual(closed, ['td1'], 'Retry still closes the fallback board task');
   B.cancel(q.id);
 }
+// ---- conversations a seat already sent work to are ADOPTED into a project: tasks carrying their conversation, nothing dispatched ----
+{
+  const cv = {}, sent = [], busy = new Set(); let k = 0;
+  const A = createMulti({ state: {}, save: () => {}, broadcast: () => {}, deps: {
+    map: { copy: 'info', backend: 'dev', review: 'ops' }, owner: 'ops', seats: SEATS, root, now: () => T0, windows: () => undefined, log: () => {}, working: (id) => busy.has(id), notify: () => {},
+    send: async (b) => { const c = b.conversationId ? cv[b.conversationId] : (cv['a' + ++k] = { id: 'a' + k, seat: b.seat }); sent.push(b); return c; } } });
+  const ext = (id, seat, title) => (cv[id] = { id, seat, title });   // a conversation outside any project
+  const soon = async (cond) => { for (let i = 0; i < 200 && !cond(); i++) await new Promise((r) => setTimeout(r, 10)); assert.ok(cond(), String(cond)); };
+  assert.match(planPrompt({ name: 'P', dir: root, brief: 'b', adopted: [{ id: 'x', title: 'X', discipline: 'copy' }] }, { copy: 'info' }), /ALREADY RUNNING[^\n]*x \(X, copy\)[^\n]*Keep these ids/, 'a planner not sent yet is told in its prompt');
+  // running project: tasks with their conversations, no dispatch; working stays running, idle settles at once (no out file -> stuck, the planner hears it)
+  const q = A.create({ name: 'Adopt', brief: 'b' }); await A.tick();
+  fs.writeFileSync(path.join(q.dir, '.multi', 'plan.json'), JSON.stringify({ tasks: [{ id: 'a', discipline: 'copy', brief: 'x' }] }));
+  A.settled(cv[q.planConv], {}); A.approve(q.id); await A.tick();
+  ext('w1', 'dev', 'Build the API  now'); ext('i1', 'info', 'בניית אתר'); ext('s1', 'studio', 'Odd seat'); busy.add('w1');
+  const n0 = sent.length, r = A.adopt(q.id, [{ c: cv.w1, text: 'build /health' }, { c: cv.i1, text: '' }, { c: cv.s1, text: '' }]); await A.tick();
+  assert.deepEqual(r, [{ conv: 'w1', task: 'build-the-api-now' }, { conv: 'i1', task: 'conv-i1' }, { conv: 's1', task: 'odd-seat' }]);
+  const [w, i, s] = r.map((x) => q.tasks.find((t) => t.id === x.task));
+  assert.equal(sent.length, n0, 'adopting dispatched nothing');
+  assert.deepEqual([w.conv, w.status, w.seat, w.discipline], ['w1', 'running', 'dev', 'backend']); assert.match(w.brief, /^Adopted [\s\S]*build \/health/); assert.equal(w.title, 'Build the API now');
+  assert.deepEqual(cv.w1.multi, { pid: q.id, task: 'build-the-api-now' });
+  assert.deepEqual([i.conv, i.status, i.discipline], ['i1', 'stuck', 'copy'], 'idle = its turn just ended');
+  assert.deepEqual([s.seat, s.discipline], ['studio', 'copy'], 'no discipline on its seat: the first non-gate one, its seat kept');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(q.dir, '.multi', 'plan.json'), 'utf8')).tasks.map((t) => t.id), ['a', 'build-the-api-now', 'conv-i1', 'odd-seat']);
+  assert.ok(q.events.some((e) => /ADOPTED[^\n]*build-the-api-now/.test(e.text)), 'the planner is told');
+  busy.delete('w1'); A.settled(cv.w1, {}); assert.equal(w.status, 'stuck', 'its turn ends like any task\'s');
+  // an idle one whose out file exists goes the normal verify path: a reviewer in a new conversation
+  ext('o1', 'info', 'Done work'); fs.writeFileSync(path.join(q.dir, '.multi', 'out', 'done-work.md'), 'done');
+  const n1 = sent.length; A.adopt(q.id, [{ c: cv.o1, text: '' }]); const o = q.tasks.find((t) => t.id === 'done-work');
+  await soon(() => o.reviewConv); assert.equal(sent.length, n1 + 1); assert.ok(!sent.at(-1).conversationId && /review Done work/.test(sent.at(-1).title));
+  // refusals: already in a project, the project's own planner, an unknown or finished project
+  assert.match(A.adopt(q.id, [{ c: cv.w1, text: '' }])[0].error, /already in project/);
+  assert.match(A.adopt(q.id, [{ c: cv[q.planConv], text: '' }])[0].error, /own planner/);
+  assert.throws(() => A.adopt('nope', []), /unknown project/);
+  A.cancel(q.id); ext('c1', 'dev', 'Late'); assert.throws(() => A.adopt(q.id, [{ c: cv.c1, text: '' }]), /project is cancelled/); assert.ok(!cv.c1.multi);
+  // before approval: kept on p.adopted, an early settle does not crash, approve keeps their conversations (one the planner dropped is still followed)
+  const q2 = A.create({ name: 'Adopt Early', brief: 'b' }); await A.tick();
+  ext('e1', 'dev', 'Early API'); ext('e2', 'info', 'Early copy'); busy.add('e1');
+  A.adopt(q2.id, [{ c: cv.e1, text: 'api' }, { c: cv.e2, text: '' }]);
+  assert.equal(q2.tasks.length, 0); assert.deepEqual(q2.adopted.map((t) => [t.id, t.conv, t.status]), [['early-api', 'e1', 'running'], ['early-copy', 'e2', 'stuck']]);
+  assert.ok(q2.events.some((e) => /ADOPTED[^\n]*Keep these task ids/.test(e.text) && e.block), 'the planner must keep their ids');
+  busy.delete('e1'); A.settled(cv.e1, {}); assert.equal(q2.adopted[0].status, 'stuck');
+  fs.writeFileSync(path.join(q2.dir, '.multi', 'plan.json'), JSON.stringify({ tasks: [{ id: 'early-api', discipline: 'backend', brief: 'the API' }, { id: 'ui', discipline: 'copy', brief: 'y', deps: ['early-api'] }] }));
+  A.settled(cv[q2.planConv], {}); assert.equal(q2.status, 'plan-ready');
+  const n2 = sent.length; A.approve(q2.id); await A.tick();
+  const ea = q2.tasks.find((t) => t.id === 'early-api'), ec = q2.tasks.find((t) => t.id === 'early-copy'), ui = q2.tasks.find((t) => t.id === 'ui');
+  assert.deepEqual([ea.conv, ea.status, ea.brief], ['e1', 'stuck', 'the API'], 'approve kept its conversation and state, the plan\'s brief');
+  assert.ok(ec && ec.conv === 'e2' && ec.status === 'stuck', 'left out of plan.json, still followed'); assert.equal(ui.status, 'pending');
+  assert.equal(sent.length, n2, 'approve dispatched nothing for adopted tasks'); assert.equal(q2.adopted, undefined);
+  A.cancel(q2.id);
+}
 fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(path.dirname(discFile), { recursive: true, force: true });
 console.log('test-multi: all passed');
