@@ -12,6 +12,7 @@ import http from 'node:http';
 import net from 'node:net';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+if (process.platform !== 'linux') { console.log('SKIP | test-humancheck | Linux only (xrdp display, /proc, ss, Xvfb)'); process.exit(0); }
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TOOL = path.join(HERE, 'humancheck.mjs'), TODO_CLI = path.join(HERE, 'todos.mjs');
