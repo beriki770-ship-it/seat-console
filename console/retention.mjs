@@ -11,7 +11,7 @@ import { pipeline } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { paths, pidAlive, readJson } from './hostlink.mjs';
 
-export const IDLE_DAYS = 14, TEST_DATA_DAYS = 2, DAY = 864e5;
+export const IDLE_DAYS = 14, TEST_DATA_DAYS = 2, HUMAN_CHECK_DAYS = 3, DAY = 864e5;
 const archiveDir = (data, seat) => path.join(data, 'logs', 'archive', seat);
 export const gzPath = (data, c) => path.join(archiveDir(data, c.seat), c.id + '.jsonl.gz');
 
@@ -49,8 +49,12 @@ export function dirBytes(dir) {
 }
 
 // What a run would do. busy(c) = the server's view of a conversation that is live or in flight; the file checks (live host, working flag) also apply without a server (the CLI).
-export function planRetention({ data, state, now = Date.now(), busy = () => false, testDataDir = null }) {
-  const files = [], orphanUploads = [], testData = [];
+// Chrome profiles humancheck.mjs leaves under ~/.config/human-check: they hold login cookies, so they must not pile up. Kept while any process
+// still runs with that --user-data-dir (the agent or Beri is still in it) and for HUMAN_CHECK_DAYS after Chrome last touched it ('Local State'
+// is rewritten on every Chrome exit), so a check Beri has not done yet never loses its page.
+const profilesInUse = () => { const s = new Set(); try { for (const pid of fs.readdirSync('/proc')) { if (!/^\d+$/.test(pid)) continue; try { const m = /--user-data-dir=([^\0]+)/.exec(fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8')); if (m) s.add(path.resolve(m[1])); } catch {} } } catch {} return s; };
+export function planRetention({ data, state, now = Date.now(), busy = () => false, testDataDir = null, humanCheckDir = null, inUse = profilesInUse }) {
+  const files = [], orphanUploads = [], testData = [], humanCheck = [];
   for (const c of Object.values(state.conversations || {})) {
     const base = path.join(data, 'logs', c.seat, c.id), jsonl = base + '.jsonl';
     let st; try { st = fs.statSync(jsonl); } catch { continue; }
@@ -77,14 +81,22 @@ export function planRetention({ data, state, now = Date.now(), busy = () => fals
       if (now - s.mtimeMs > TEST_DATA_DAYS * DAY) testData.push({ path: p, size: e.isDirectory() ? dirBytes(p) : s.size });
     }
   } catch {}
-  return { files, orphanUploads, testData };
+  if (humanCheckDir) try {
+    const used = inUse();
+    for (const e of fs.readdirSync(humanCheckDir, { withFileTypes: true })) {
+      const p = path.resolve(humanCheckDir, e.name); if (!e.isDirectory() || used.has(p)) continue;
+      const touched = Math.max(...[p, path.join(p, 'Local State')].map((f) => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } }));
+      if (now - touched > HUMAN_CHECK_DAYS * DAY) humanCheck.push({ path: p, size: dirBytes(p) });
+    }
+  } catch {}
+  return { files, orphanUploads, testData, humanCheck };
 }
 
 // dryRun measures the gz size of every candidate without writing. Otherwise: gzip -> verify -> (same tick) size unchanged? -> rename + remove the original.
 // onCompressed(seat, id, file) fires right after the original is gone (the server flags the conversation so its next append restores the jsonl).
-export async function runRetention({ data, state, now = Date.now(), dryRun = false, busy, testDataDir = null, onCompressed = () => {}, log = () => {} }) {
-  const plan = planRetention({ data, state, now, busy, testDataDir });
-  const rep = { dryRun, compressed: [], skipped: [], orphanUploads: plan.orphanUploads, testData: plan.testData, logsBefore: dirBytes(path.join(data, 'logs')) };
+export async function runRetention({ data, state, now = Date.now(), dryRun = false, busy, testDataDir = null, humanCheckDir = null, inUse, onCompressed = () => {}, log = () => {} }) {
+  const plan = planRetention({ data, state, now, busy, testDataDir, humanCheckDir, inUse });
+  const rep = { dryRun, compressed: [], skipped: [], orphanUploads: plan.orphanUploads, testData: plan.testData, humanCheck: plan.humanCheck, logsBefore: dirBytes(path.join(data, 'logs')) };
   for (const f of plan.files) {
     // An archive already there (a restore that failed half-way, a corrupt gz kept for the user) may hold the only full history: never overwrite it, leave both for a person.
     if (fs.existsSync(f.to)) { rep.skipped.push({ ...f, reason: 'archive already exists' }); log(`[retention] ${path.basename(f.from)} kept as is: ${path.basename(f.to)} already exists`); continue; } // not "skipped": the digest counts that word as an error, and this repeats daily by design
@@ -104,7 +116,7 @@ export async function runRetention({ data, state, now = Date.now(), dryRun = fal
       log(`[retention] ${f.seat}/${path.basename(f.from)} ${f.why}: ${f.size} -> ${after} bytes`);
     } catch (e) { fs.rmSync(f.to + '.tmp', { force: true }); rep.skipped.push({ ...f, reason: e.message }); log(`[retention] ${path.basename(f.from)} skipped: ${e.message}`); }
   }
-  if (!dryRun) for (const x of [...plan.orphanUploads, ...plan.testData]) { try { fs.rmSync(x.path, { recursive: true, force: true }); log(`[retention] removed ${x.path}`); } catch (e) { log(`[retention] could not remove ${x.path}: ${e.message}`); } }
+  if (!dryRun) for (const x of [...plan.orphanUploads, ...plan.testData, ...plan.humanCheck]) { try { fs.rmSync(x.path, { recursive: true, force: true }); log(`[retention] removed ${x.path}`); } catch (e) { log(`[retention] could not remove ${x.path}: ${e.message}`); } }
   rep.saved = rep.compressed.reduce((n, f) => n + f.before - f.after, 0);
   return rep;
 }

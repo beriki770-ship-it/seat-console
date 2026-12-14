@@ -1555,12 +1555,12 @@ async function digestTick() {
 let retentionRunning = null;   // the start run and the 04:00 run must never compress the same files at once
 const retentionRun = () => (retentionRunning ??= retentionPass().finally(() => { retentionRunning = null; }));
 async function retentionPass() {
-  const rep = await runRetention({ data: DATA, state, testDataDir: ISOLATED ? null : path.join(HERE, 'test-data'), log: (l) => console.log(l),
+  const rep = await runRetention({ data: DATA, state, testDataDir: ISOLATED ? null : path.join(HERE, 'test-data'), humanCheckDir: ISOLATED ? null : path.join(os.homedir(), '.config', 'human-check'), log: (l) => console.log(l),
     busy: (c) => { const r = R(c); return !!(r.proc || r.starting || r.stopping || r.silent || r.perms.size || ['working', 'waiting', 'interrupted'].includes(r.status)); },
     onCompressed: (seat, id, from) => { const c = convOf(id); if (c && from.endsWith('.jsonl')) R(c).fromGz = true; } });
   state.lastRetentionFor = viennaYmd(Date.now()); saveState();
   // "left for later", not "skipped": the digest counts error words in server.log, and this daily line must not read as one (each real skip logs its own line).
-  console.log(`[retention] ${rep.compressed.length} files compressed (saved ${rep.saved} bytes), ${rep.skipped.length} left for later, ${rep.orphanUploads.length} orphan upload folders and ${rep.testData.length} test-data entries removed`);
+  console.log(`[retention] ${rep.compressed.length} files compressed (saved ${rep.saved} bytes), ${rep.skipped.length} left for later, ${rep.orphanUploads.length} orphan upload folders and ${rep.testData.length} test-data entries and ${rep.humanCheck.length} old human-check profiles removed`);
   return rep;
 }
 

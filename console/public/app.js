@@ -783,6 +783,8 @@ function renderProject() {
 }
 // A run of this folder: a segmented rail (one segment per task), the task being worked on, every task behind "Show all tasks"; same buttons as its card on the Projects page.
 function pjRun(p) {
+  // before approval adopted conversations wait on p.adopted (multi.adopt), not in p.tasks: show them anyway, they are already working
+  const own = p.tasks; p = { ...p, tasks: [...p.tasks, ...(p.adopted || [])] };
   const done = p.tasks.filter((k) => k.status === 'done').length, cur = p.tasks.find((k) => k.status === 'running');
   const ask = p.tasks.filter((k) => ['error', 'stuck', 'needs-answer', 'needs-you'].includes(k.status));
   const retry = (task, label = t('projects.retry')) => `<button data-mretry="${esc(p.id)}" data-task="${esc(task)}">${label}</button>`;
@@ -801,7 +803,7 @@ function pjRun(p) {
     + `<input name="title" required placeholder="${t('projects.taskTitlePh')}" aria-label="${t('projects.taskTitlePh')}" dir="auto">`
     + `<label>${t('projects.taskDiscipline')} <select name="discipline">${Object.entries(multiData.disciplines).map(([d, s]) => `<option value="${esc(d)}">${esc(d)} → ${esc(s)}</option>`).join('')}</select></label>`
     + `<textarea name="brief" rows="4" required placeholder="${t('projects.taskBriefPh')}" aria-label="${t('projects.taskBriefPh')}" dir="auto"></textarea>`
-    + (p.tasks.length ? `<fieldset><legend>${t('projects.taskDeps')}</legend>${p.tasks.map((k) => `<label><input type="checkbox" name="deps" value="${esc(k.id)}"> <bdi>${esc(k.id)}</bdi></label>`).join('')}</fieldset>` : '')
+    + (own.length ? `<fieldset><legend>${t('projects.taskDeps')}</legend>${own.map((k) => `<label><input type="checkbox" name="deps" value="${esc(k.id)}"> <bdi>${esc(k.id)}</bdi></label>`).join('')}</fieldset>` : '')
     + `<input name="check" placeholder="${t('projects.taskCheckPh')}" aria-label="${t('projects.taskCheckPh')}" dir="ltr" spellcheck="false"><div class="racts"><button type="submit" class="primary">${t('projects.addTask')}</button></div></form></details>` : '';
   const links = [p.planConv && `<a href="${cv(p.planConv)}">${t('projects.planConv')}</a>`, p.integrateConv && `<a href="${cv(p.integrateConv)}">${t('projects.integration')}</a>`].filter(Boolean).join(' · ');
   return `<article class="pj-run${ACTIVE(p) ? '' : ' is-done'}"><div class="pj-runhead"><h3 dir="auto">${esc(p.name)}</h3><span class="pj-of">${p.tasks.length ? t('project.complete', { done: num(done), n: num(p.tasks.length) }) : esc(mstatus(p.status))}</span></div>`

@@ -5,7 +5,7 @@
 // console's Desktop page) and puts a card on his task board:
 //   - the browser on <port> is already a window on the RDP display -> bring that tab to the front, nothing else;
 //   - headless / on another display -> copy its URL, cookies and localStorage into a NEW headful Chrome on the RDP display (persistent
-//     profile under ~/.config/human-check/, never deleted: the owner solves the check there and the agent continues in it). The original
+//     profile under ~/.config/human-check/, kept while its Chrome runs and 3 days after (retention.mjs): the owner solves the check there and the agent continues in it). The original
 //     browser is only read, never closed or changed;
 //   - nobody logged in over RDP -> open nothing, still tell the owner, exit 3.
 // Exit: 0 handed over, 2 bad usage / CDP unreachable, 3 no RDP session.

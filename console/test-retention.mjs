@@ -72,6 +72,16 @@ assert.ok(!fs.existsSync(path.join(td, 'smoke-old')) && fs.existsSync(path.join(
 assert.ok(['state.json', 'token.txt', 'routines.json', 'logs'].every((n) => fs.existsSync(path.join(td, n))), 'the TEST instance data in test-data survived although older than 2 days');
 assert.ok(!fs.readdirSync(path.join(data, 'logs', 'archive', 'ops')).some((n) => n.endsWith('.tmp')));
 
+// ---- human-check profiles: gone only when no Chrome uses them AND Chrome last touched them > 3 days ago ----
+{
+  const hc = path.join(data, 'hc'), t4 = (NOW - 4 * DAY) / 1000, mk = (n, ls) => { const p = path.join(hc, n); fs.mkdirSync(p, { recursive: true }); fs.writeFileSync(path.join(p, 'Local State'), '{}'); fs.utimesSync(path.join(p, 'Local State'), ls, ls); fs.utimesSync(p, t4, t4); return p; };
+  const old = mk('old', t4), running = mk('running', t4), fresh = mk('fresh', NOW / 1000);
+  const inUse = () => new Set([running]);
+  assert.deepEqual(planRetention({ data, state: { conversations: {} }, now: NOW, humanCheckDir: hc, inUse }).humanCheck.map((x) => path.basename(x.path)), ['old'], 'only the old unused profile');
+  const r = await runRetention({ data, state: { conversations: {} }, now: NOW, humanCheckDir: hc, inUse });
+  assert.equal(r.humanCheck.length, 1); assert.ok(!fs.existsSync(old) && fs.existsSync(running) && fs.existsSync(fresh), 'running and recently used profiles survive');
+}
+
 // ---- transparent read, restore on the next append ----
 const jsonl = path.join(data, 'logs', 'ops', cs.archived.id + '.jsonl');
 const got = readLogText(jsonl, gzPath(data, cs.archived)); assert.ok(got.fromGz && got.text === orig, 'the archived log reads back byte for byte');
