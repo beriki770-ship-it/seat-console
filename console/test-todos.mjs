@@ -2,6 +2,7 @@
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process'; import { fileURLToPath } from 'node:url';
 import { readTodos, addTodo, markTodo, parseDue, DEFAULT_DUE_MS, resolveHandoff } from './todos.mjs';
+import { reap } from './fixtures/reap.mjs';   // detached conversation hosts outlive the test server: end them
 const HERE = path.dirname(fileURLToPath(import.meta.url)), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'todos-')), f = path.join(dir, 'todos.jsonl');
 try {
   const id = execFileSync(process.execPath, [path.join(HERE, 'todos.mjs'), 'add', 'Open an account at example.com'], { env: { ...process.env, SEAT_TODOS: f, SEAT_CONV: 'conv-1' } }).toString().trim();
@@ -263,5 +264,5 @@ async function telegramE2E() {
     await wait(() => /allowed: echo: perm-why check/.test(fs.readFileSync(plog, 'utf8')));
     console.log('test-todos: approval explanation -> log + GET /api/perms + Telegram edit, answered -> dropped OK');
   } catch (e) { try { console.log(fs.readFileSync(path.join(DATA, 'server.log'), 'utf8').slice(-3000)); console.log('getUpdates', calls.filter((c) => c.method === 'getUpdates').length, JSON.stringify(calls.filter((c) => c.method === 'getUpdates').slice(-2).map((c) => c.body))); console.log(JSON.stringify(calls.filter((c) => c.method !== 'getUpdates').map((c) => [c.method, c.body.text]).slice(-8))); } catch {} throw e; }
-  finally { srv.kill(); api.close(); await sleep(300); fs.rmSync(WORK, { recursive: true, force: true }); if (OWN_SEATS) fs.rmSync(ROOT_SEATS, { force: true }); }
+  finally { srv.kill(); api.close(); await sleep(300); reap(WORK); fs.rmSync(WORK, { recursive: true, force: true }); if (OWN_SEATS) fs.rmSync(ROOT_SEATS, { force: true }); }
 }

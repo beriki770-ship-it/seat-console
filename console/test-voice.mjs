@@ -10,6 +10,7 @@ import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { VOICE_PY } from './voice.mjs';
+import { reap } from './fixtures/reap.mjs';   // detached conversation hosts outlive the test server: end them
 
 const HERE = path.dirname(fileURLToPath(import.meta.url)), PORT = 4858, REAL_HOME = os.homedir();
 // no faster-whisper python here (CI, a fresh clone): nothing to test (README: Voice)
@@ -59,7 +60,7 @@ try {
     assert.equal(r.json.engine, 'whisper'); assert.equal(r.json.fallback, 'noagy'); assert.equal(r.json.langs.length, 3);
   });
   await t('server.log carries no transcript text', async () => { const log = fs.readFileSync(path.join(DATA, 'server.log'), 'utf8'); assert.doesNotMatch(log, /שלום|server log|Bericht/); assert.match(log, /\[voice\] \d+ bytes/); });
-} finally { srv.kill(); await sleep(500); fs.rmSync(WORK, { recursive: true, force: true }); }
+} finally { srv.kill(); await sleep(500); reap(WORK); fs.rmSync(WORK, { recursive: true, force: true }); }
 for (const r of rows) console.log(r.join(' | '));
 const bad = rows.filter((r) => r[0] !== 'PASS').length;
 console.log(bad ? `${bad} FAILED` : `all ${rows.length} passed`); process.exit(bad ? 1 : 0);

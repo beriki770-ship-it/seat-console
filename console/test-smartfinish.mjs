@@ -13,6 +13,7 @@ import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { VOICE_PY } from './voice.mjs';
+import { reap } from './fixtures/reap.mjs';   // detached conversation hosts outlive the test server: end them
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const { smartDecide, sfWords } = createRequire(import.meta.url)('./public/smartfinish.js');
@@ -204,7 +205,7 @@ if (browser) {
     await t('no page errors (390)', async () => assert.deepEqual(C.errors, []));
     await t('server.log: smart clips logged with auto language, no transcript text', async () => { const log = fs.readFileSync(path.join(DATA, 'server.log'), 'utf8'); assert.match(log, /\[voice\] \d+ bytes.* smart auto=en/); assert.match(log, /smart auto=he/); assert.doesNotMatch(log, /Hello, I want|שלום אני רוצה לבדוק/); });
   } catch (e) { rows.push(['FAIL', 'browser run', String(e.stack || e).slice(0, 400)]); }
-  finally { await C?.close(); srv?.kill(); await sleep(500); if (WORK) fs.rmSync(WORK, { recursive: true, force: true }); }
+  finally { await C?.close(); srv?.kill(); await sleep(500); if (WORK) { reap(WORK); fs.rmSync(WORK, { recursive: true, force: true }); } }
 }
 for (const r of rows) console.log(r.join(' | '));
 const bad = rows.filter((r) => r[0] === 'FAIL').length;

@@ -12,6 +12,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { VOICE_PY } from './voice.mjs';
 import { createSegmenter, rollGuard } from './roll.mjs';
+import { reap } from './fixtures/reap.mjs';   // detached conversation hosts outlive the test server: end them
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const { rollMatch, rollDecide, rollTail } = createRequire(import.meta.url)('./public/rolling.js');
@@ -133,7 +134,7 @@ else if (process.env.ROLL_SKIP_LIVE !== '1') {
       assert.ok(got.every((p) => /[֐-׿]/.test(p.text)), 'Hebrew in every phrase');
       return got.map((p) => p.ms + ' ms').join(', ');
     });
-  } finally { srv.kill(); await sleep(300); fs.rmSync(WORK, { recursive: true, force: true }); }
+  } finally { srv.kill(); await sleep(300); reap(WORK); fs.rmSync(WORK, { recursive: true, force: true }); }
 }
 for (const [s, n, d] of rows) console.log(`${s === 'PASS' ? 'ok  ' : 'FAIL'} ${n}${d ? ' - ' + d : ''}`);
 const failed = rows.filter((r) => r[0] !== 'PASS').length;

@@ -10,6 +10,7 @@ import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { addTodo } from './todos.mjs';
+import { reap } from './fixtures/reap.mjs';   // detached conversation hosts outlive the test server: end them
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CHROME = ['google-chrome', 'chromium', 'chromium-browser'].map((c) => process.env.PATH.split(path.delimiter).map((d) => path.join(d, c)).find((p) => fs.existsSync(p))).find(Boolean);
@@ -102,7 +103,7 @@ try {
     } finally { await C.close(); }
   }
 } catch (e) { rows.push(['FAIL', 'setup', String(e.message || e).slice(0, 300)]); }
-finally { srv.kill(); await sleep(300); fs.rmSync(WORK, { recursive: true, force: true }); }
+finally { srv.kill(); await sleep(300); reap(WORK); fs.rmSync(WORK, { recursive: true, force: true }); }
 
 for (const [s, n, d] of rows) console.log(`${s.padEnd(4)}  ${n}${d ? '  — ' + d : ''}`);
 const fail = rows.filter((r) => r[0] !== 'PASS').length;

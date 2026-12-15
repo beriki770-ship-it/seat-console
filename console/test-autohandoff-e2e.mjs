@@ -3,6 +3,7 @@
 //   node console/test-autohandoff-e2e.mjs        (Linux/macOS; exit 0 = pass; skipped on Windows)
 import fs from 'node:fs'; import path from 'node:path'; import os from 'node:os'; import http from 'node:http'; import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process'; import { fileURLToPath } from 'node:url';
+import { reap } from './fixtures/reap.mjs';   // detached conversation hosts outlive the test server: end them
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 if (process.platform === 'win32') { console.log('SKIP | test-autohandoff-e2e | Linux/macOS only'); process.exit(0); }
@@ -90,5 +91,5 @@ try {
     console.log(`ok  a conversation in the shared projects folder writes its own docs/handoffs/conv-${id3.slice(0, 8)}.md, the folder's HANDOFF untouched`);
   }
 } catch (e) { failed = true; console.log('FAIL', e.message, '\n--- server.log tail ---\n' + log().split('\n').slice(-30).join('\n')); }
-finally { srv.kill('SIGTERM'); await sleep(1500); if (srv.exitCode === null) srv.kill('SIGKILL'); fs.rmSync(WORK, { recursive: true, force: true }); if (OWN_SEATS) fs.rmSync(ROOT_SEATS, { force: true }); }
+finally { srv.kill('SIGTERM'); await sleep(1500); if (srv.exitCode === null) srv.kill('SIGKILL'); reap(WORK); fs.rmSync(WORK, { recursive: true, force: true }); if (OWN_SEATS) fs.rmSync(ROOT_SEATS, { force: true }); }
 console.log(failed ? 'test-autohandoff-e2e FAIL' : 'test-autohandoff-e2e PASS'); process.exit(failed ? 1 : 0);

@@ -14,6 +14,7 @@ import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { VOICE_PY } from './voice.mjs';
+import { reap } from './fixtures/reap.mjs';   // detached conversation hosts outlive the test server: end them
 
 const HERE = path.dirname(fileURLToPath(import.meta.url)), SHOTS = process.env.SHOT_DIR || '/tmp', WAV = path.join(HERE, 'fixtures', 'voice-roll-he.wav');
 const CHROME = ['google-chrome', 'chromium', 'chromium-browser'].map((c) => process.env.PATH.split(':').map((d) => path.join(d, c)).find((p) => fs.existsSync(p))).find(Boolean);
@@ -167,7 +168,7 @@ else {
     });
     await t('no page errors (Gemini fails)', () => assert.deepEqual(C.errors, []));
   } catch (e) { rows.push(['FAIL', 'browser run', String(e.stack || e).slice(0, 400)]); }
-  finally { await C?.close(); srv?.kill(); await sleep(300); if (WORK) fs.rmSync(WORK, { recursive: true, force: true }); }
+  finally { await C?.close(); srv?.kill(); await sleep(300); if (WORK) { reap(WORK); fs.rmSync(WORK, { recursive: true, force: true }); } }
 }
 for (const [s, n, d] of rows) console.log(`${s} | ${n} | ${d}`);
 const failed = rows.filter((r) => r[0] === 'FAIL').length;
